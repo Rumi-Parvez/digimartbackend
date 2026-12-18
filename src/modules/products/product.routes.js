@@ -31,7 +31,7 @@ import {
   sellerListQuerySchema,
   updateProductBodySchema,
 } from './product.validation.js';
-import { optionalAuth, verifyAdmin, verifySeller, verifyToken } from '../../middleware/verifyToken.js';
+import { optionalAuth, verifyAdmin, verifyRole, verifyToken } from '../../middleware/verifyToken.js';
 import { validate } from '../../middleware/validate.js';
 import { productUpload } from '../../middleware/upload.js';
 import { productReviewsRouter } from '../reviews/reviews.routes.js';
@@ -51,7 +51,7 @@ publicProductsRouter.get('/:slug', optionalAuth, validate({ params: productSlugP
 
 /** Seller product management: mounted at /api/v1/seller/products */
 export const sellerProductsRouter = Router();
-sellerProductsRouter.use(verifyToken, verifySeller);
+sellerProductsRouter.use(verifyToken, verifyRole('seller', 'admin'));
 
 sellerProductsRouter.post(
   '/',

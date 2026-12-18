@@ -180,3 +180,45 @@ test('http: health, CORS allowlist and unknown routes', async () => {
   assert.equal(badJson.status, 400);
   assert.equal(badJson.body.code, 'INVALID_JSON');
 });
+
+test('auth: resolves Better Auth ObjectId user/session shapes and backfills string id', async () => {
+  const { app, db, signSessionToken } = boot;
+  const { ObjectId } = await import('mongodb');
+  const now = new Date();
+  const _id = new ObjectId();
+  const token = crypto.randomBytes(24).toString('hex');
+  await db.collection('user').insertOne({
+    _id,
+    name: 'ObjectId Buyer',
+    email: `objectid_${crypto.randomBytes(4).toString('hex')}@test.local`,
+    emailVerified: false,
+    image: null,
+    role: 'buyer',
+    blocked: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await db.collection('session').insertOne({
+    _id: new ObjectId(),
+    token,
+    userId: _id,
+    expiresAt: new Date(now.getTime() + 60 * 60 * 1000),
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const cookie = cookieFor(token, signSessionToken);
+  const me = await request(app).get('/api/v1/auth/me').set('Cookie', cookie);
+  assert.equal(me.status, 200);
+  assert.equal(me.body.data.user.id, _id.toHexString());
+  assert.equal(me.body.data.user.role, 'buyer');
+  assert.equal(me.body.data.counts.wishlist, 0);
+
+  const stored = await db.collection('user').findOne({ _id });
+  assert.equal(stored.id, _id.toHexString());
+  assert.deepEqual(stored.cart, []);
+  assert.deepEqual(stored.wishlist, []);
+
+  const wishlist = await request(app).get('/api/v1/wishlist').set('Cookie', cookie);
+  assert.equal(wishlist.status, 200);
+});

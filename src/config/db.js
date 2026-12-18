@@ -9,6 +9,7 @@ let db = null;
 const INDEXES = [
   // 1. Users (Better Auth `user` collection + app fields)
   [COLLECTIONS.USER, { email: 1 }, { unique: true, name: 'email_unique' }],
+  [COLLECTIONS.USER, { id: 1 }, { name: 'id_1' }],
   [COLLECTIONS.USER, { role: 1 }, { name: 'role_1' }],
   [COLLECTIONS.USER, { blocked: 1 }, { name: 'blocked_1' }],
   [COLLECTIONS.USER, { createdAt: -1 }, { name: 'createdAt_-1' }],
@@ -61,12 +62,21 @@ export async function createIndexes(database) {
   return results;
 }
 
+/** Backfill string `id` for Better Auth users stored with ObjectId `_id` only. Idempotent. */
+async function backfillUserIds(database) {
+  await database.collection(COLLECTIONS.USER).updateMany(
+    { id: { $exists: false }, _id: { $type: 'objectId' } },
+    [{ $set: { id: { $toString: '$_id' } } }],
+  );
+}
+
 export async function connectDb({ uri = env.MONGO_URI, dbName = env.DB_NAME } = {}) {
   if (db) return db;
   client = new MongoClient(uri, { serverSelectionTimeoutMS: 15000 });
   await client.connect();
   db = client.db(dbName);
   await createIndexes(db);
+  await backfillUserIds(db);
   logger.info({ db: dbName }, 'MongoDB connected and indexes ensured');
   return db;
 }

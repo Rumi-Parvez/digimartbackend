@@ -176,8 +176,10 @@ export const adminSetBlocked = asyncHandler(async (req, res) => {
   const now = new Date();
   await users.updateOne({ id: target.id }, { $set: { blocked, updatedAt: now } });
   if (blocked) {
-    // Immediately revoke every active session of the blocked account.
-    await col(COLLECTIONS.SESSION).deleteMany({ userId: target.id });
+    // Immediately revoke every active session of the blocked account (Better Auth uses ObjectId userId).
+    await col(COLLECTIONS.SESSION).deleteMany({
+      $or: [{ userId: target.id }, { userId: target._id }],
+    });
   }
   await notifyUserById(target.id, {
     audience: ROLE_VALUES.includes(target.role) ? target.role : ROLES.BUYER,

@@ -1,11 +1,37 @@
+import { ObjectId } from 'mongodb';
 import { col } from '../config/db.js';
 import { COLLECTIONS, ROLE_VALUES, ROLES } from '../config/constants.js';
 import { ApiError } from '../utils/ApiError.js';
+
+/**
+ * Better Auth 1.7's MongoDB adapter stores the user's primary key as an ObjectId `_id`
+ * (and `session.userId` as that ObjectId), while seeded/legacy app users use a string
+ * `id`. Resolve both shapes without trusting anything from the client.
+ */
+function sessionUserFilter(userId) {
+  if (userId instanceof ObjectId) {
+    return { $or: [{ _id: userId }, { id: userId.toHexString() }] };
+  }
+  if (typeof userId === 'string' && userId) {
+    const or = [{ id: userId }];
+    if (ObjectId.isValid(userId) && /^[a-f0-9]{24}$/i.test(userId)) {
+      or.push({ _id: new ObjectId(userId) });
+    }
+    return { $or: or };
+  }
+  return null;
+}
+
+function resolveUserId(user) {
+  if (!user) return undefined;
+  return user.id || (user._id ? String(user._id) : undefined);
+}
 
 /** Ensures existing Better Auth users get safe PixelMart defaults without ever elevating privileges. */
 export async function ensureUserDefaults(user) {
   if (!user) return user;
   const updates = {};
+  if (!user.id && user._id) updates.id = String(user._id);
   if (!ROLE_VALUES.includes(user.role)) updates.role = ROLES.BUYER; // missing/invalid role always falls back to buyer
   if (typeof user.blocked !== 'boolean') updates.blocked = false;
   if (!Array.isArray(user.cart)) updates.cart = [];
@@ -32,7 +58,11 @@ export async function getUserBySessionToken(token) {
     return { error: ApiError.unauthorized('Your session has expired. Please log in again.', 'SESSION_EXPIRED') };
   }
 
-  let user = await col(COLLECTIONS.USER).findOne({ id: session.userId });
+  const userFilter = sessionUserFilter(session.userId);
+  if (!userFilter) {
+    return { error: ApiError.unauthorized('No account is associated with this session.', 'INVALID_SESSION') };
+  }
+  let user = await col(COLLECTIONS.USER).findOne(userFilter);
   if (!user) {
     return { error: ApiError.unauthorized('No account is associated with this session.', 'INVALID_SESSION') };
   }
@@ -50,7 +80,7 @@ export async function getUserBySessionToken(token) {
 /** Safe user representation for the authenticated user themself. */
 export function selfUser(user, extra = {}) {
   return {
-    id: user.id,
+    id: resolveUserId(user),
     name: user.name,
     email: user.email,
     image: user.image || null,
@@ -69,7 +99,7 @@ export function selfUser(user, extra = {}) {
 /** Safe user representation for admin tables. */
 export function adminUserView(user) {
   return {
-    id: user.id,
+    id: resolveUserId(user),
     name: user.name,
     email: user.email,
     image: user.image || null,
