@@ -56,6 +56,9 @@ export const createProductBodySchema = z
     ...productBodyBase,
     thumbnail: urlField.optional(),
     previewImages: urlList,
+    digitalFileUrl: urlField.optional(),
+    digitalFileName: z.string().trim().min(1).max(200).optional(),
+    fileSize: z.string().trim().min(1).max(40).optional(),
   })
   .strict();
 
@@ -71,6 +74,9 @@ export const updateProductBodySchema = z
     fileType: productBodyBase.fileType.optional(),
     thumbnail: urlField.optional(),
     previewImages: urlList,
+    digitalFileUrl: urlField.optional(),
+    digitalFileName: z.string().trim().min(1).max(200).optional(),
+    fileSize: z.string().trim().min(1).max(40).optional(),
   })
   .strict();
 

@@ -10,7 +10,7 @@ async function sessionInfo(req, res) {
   const unreadNotifications = await col(COLLECTIONS.NOTIFICATION).countDocuments({
     userId: user.id,
     read: false,
-    type: { $ne: 'activity' },
+    type: { $nin: ['activity', 'blog_post', 'withdrawal_request', 'contact_message'] },
   });
   return ok(
     res,

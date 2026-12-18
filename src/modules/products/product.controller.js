@@ -127,9 +127,10 @@ export const createSellerProduct = asyncHandler(async (req, res) => {
   const body = req.valid.body;
   const files = req.files || {};
   const digitalFile = files.digitalFile?.[0];
-  if (!digitalFile) {
+  const digitalFileUrl = body.digitalFileUrl || null;
+  if (!digitalFile && !digitalFileUrl) {
     throw ApiError.unprocessable('Validation failed', 'VALIDATION_ERROR', [
-      { field: 'digitalFile', message: 'Digital product file is required.' },
+      { field: 'digitalFileUrl', message: 'Digital product file link or upload is required.' },
     ]);
   }
   const discountPrice = body.discountPrice ?? null;
@@ -145,7 +146,7 @@ export const createSellerProduct = asyncHandler(async (req, res) => {
   }
   if (!thumbnail) {
     throw ApiError.unprocessable('Validation failed', 'VALIDATION_ERROR', [
-      { field: 'thumbnail', message: 'Thumbnail image is required (URL or thumbnailFile upload).' },
+      { field: 'thumbnail', message: 'Thumbnail image URL is required.' },
     ]);
   }
 
@@ -155,13 +156,36 @@ export const createSellerProduct = asyncHandler(async (req, res) => {
     throw ApiError.unprocessable('A maximum of 8 preview images is allowed.', 'TOO_MANY_PREVIEW_IMAGES');
   }
 
-  const ext = path.extname(digitalFile.originalname || '').slice(1).toLowerCase() || 'bin';
-  let storageKey;
-  try {
-    storageKey = await savePrivateFile(digitalFile.buffer, ext);
-  } catch (err) {
-    if (err?.isApiError) throw err;
-    throw ApiError.serviceUnavailable('Could not store the digital file. Please try again.', 'STORAGE_ERROR');
+  let storageKey = null;
+  let digitalFileDoc;
+  let resolvedFileSize;
+
+  if (digitalFile) {
+    const ext = path.extname(digitalFile.originalname || '').slice(1).toLowerCase() || 'bin';
+    try {
+      storageKey = await savePrivateFile(digitalFile.buffer, ext);
+    } catch (err) {
+      if (err?.isApiError) throw err;
+      throw ApiError.serviceUnavailable('Could not store the digital file. Please try again.', 'STORAGE_ERROR');
+    }
+    digitalFileDoc = {
+      storageKey,
+      externalUrl: null,
+      fileName: path.basename(digitalFile.originalname || `product.${ext}`).slice(0, 200),
+      mimeType: digitalFile.mimetype || 'application/octet-stream',
+      size: digitalFile.buffer.length,
+    };
+    resolvedFileSize = formatBytes(digitalFile.buffer.length);
+  } else {
+    const baseSlug = slugify(body.name);
+    digitalFileDoc = {
+      storageKey: null,
+      externalUrl: digitalFileUrl,
+      fileName: body.digitalFileName || `${baseSlug}.${body.fileType || 'zip'}`,
+      mimeType: 'application/octet-stream',
+      size: null,
+    };
+    resolvedFileSize = body.fileSize || 'Cloud Link';
   }
 
   const now = new Date();
@@ -174,18 +198,13 @@ export const createSellerProduct = asyncHandler(async (req, res) => {
     fullDescription: body.fullDescription,
     thumbnail,
     previewImages,
-    digitalFile: {
-      storageKey,
-      fileName: path.basename(digitalFile.originalname || `product.${ext}`).slice(0, 200),
-      mimeType: digitalFile.mimetype || 'application/octet-stream',
-      size: digitalFile.buffer.length,
-    },
+    digitalFile: digitalFileDoc,
     regularPrice: body.regularPrice,
     discountPrice,
     effectivePrice: effectivePrice({ regularPrice: body.regularPrice, discountPrice }),
     tags: body.tags || [],
     fileType: body.fileType,
-    fileSize: formatBytes(digitalFile.buffer.length),
+    fileSize: resolvedFileSize,
     sellerId: req.auth.userId,
     sellerName: seller.name,
     sellerEmail: seller.email,
@@ -325,6 +344,20 @@ export const updateSellerProduct = asyncHandler(async (req, res) => {
       if (err?.isApiError) throw err;
       throw ApiError.serviceUnavailable('Could not store the digital file. Please try again.', 'STORAGE_ERROR');
     }
+  } else if (body.digitalFileUrl) {
+    oldStorageKey = product.digitalFile?.storageKey || null;
+    updates.digitalFile = {
+      storageKey: null,
+      externalUrl: body.digitalFileUrl,
+      fileName: body.digitalFileName || product.digitalFile?.fileName || `${slugify(body.name || product.name)}.${body.fileType || product.fileType || 'zip'}`,
+      mimeType: 'application/octet-stream',
+      size: null,
+    };
+    updates.fileSize = body.fileSize || product.fileSize || 'Cloud Link';
+    changed = true;
+  } else if (body.fileSize) {
+    updates.fileSize = body.fileSize;
+    changed = true;
   }
 
   if (!changed) throw ApiError.badRequest('No changes were provided.', 'NO_CHANGES');

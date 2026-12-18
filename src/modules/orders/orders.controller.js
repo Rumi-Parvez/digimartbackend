@@ -151,17 +151,24 @@ export const downloadOrderItem = asyncHandler(async (req, res) => {
   const item = (order.items || []).find((i) => i.productId === productId);
   if (!item) throw ApiError.notFound('Product is not part of this order.', 'ORDER_ITEM_NOT_FOUND');
   const storageKey = item.digitalFile?.storageKey;
-  if (!storageKey) throw ApiError.conflict('The downloadable file is unavailable for this item.', 'FILE_UNAVAILABLE');
+  const externalUrl = item.digitalFile?.externalUrl;
+  if (!storageKey && !externalUrl) throw ApiError.conflict('The downloadable file is unavailable for this item.', 'FILE_UNAVAILABLE');
 
   const fileName = item.digitalFile?.fileName || item.name || 'download';
-  const link = await createSignedDownloadUrl({
-    key: storageKey,
-    fileName,
-    orderId,
-    productId,
-    buyerId: req.auth.userId,
-    expiresIn: env.DOWNLOAD_URL_TTL_SECONDS,
-  });
+  const link = storageKey
+    ? await createSignedDownloadUrl({
+        key: storageKey,
+        fileName,
+        orderId,
+        productId,
+        buyerId: req.auth.userId,
+        expiresIn: env.DOWNLOAD_URL_TTL_SECONDS,
+      })
+    : {
+        url: externalUrl,
+        expiresIn: env.DOWNLOAD_URL_TTL_SECONDS,
+        expiresAt: new Date(Date.now() + env.DOWNLOAD_URL_TTL_SECONDS * 1000).toISOString(),
+      };
 
   const now = new Date();
   const downloads = Array.isArray(order.downloads) ? [...order.downloads] : [];

@@ -49,6 +49,7 @@ export function sellerProductView(p) {
     digitalFile: p.digitalFile
       ? {
           fileName: p.digitalFile.fileName || null,
+          externalUrl: p.digitalFile.externalUrl || null,
           mimeType: p.digitalFile.mimeType || null,
           size: p.digitalFile.size ?? null,
         }

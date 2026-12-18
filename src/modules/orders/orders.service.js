@@ -142,7 +142,7 @@ export async function createPendingOrder({ user, auth, items, fromCart }) {
     if (product.sellerId === user.id) {
       throw ApiError.forbidden('You cannot purchase your own product.', 'OWN_PRODUCT');
     }
-    if (!product.digitalFile?.storageKey) {
+    if (!product.digitalFile?.storageKey && !product.digitalFile?.externalUrl) {
       throw ApiError.conflict(`"${product.name}" has no downloadable file configured.`, 'FILE_UNAVAILABLE');
     }
     const regularPrice = round2(product.regularPrice);
@@ -162,7 +162,8 @@ export async function createPendingOrder({ user, auth, items, fromCart }) {
       fileType: product.fileType,
       fileSize: product.fileSize,
       digitalFile: {
-        storageKey: product.digitalFile.storageKey,
+        storageKey: product.digitalFile.storageKey || null,
+        externalUrl: product.digitalFile.externalUrl || null,
         fileName: product.digitalFile.fileName || null,
         mimeType: product.digitalFile.mimeType || null,
         size: product.digitalFile.size ?? null,
