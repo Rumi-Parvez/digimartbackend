@@ -56,9 +56,9 @@ temp/
 *.temp
 *.bak
 
-# Uploads & Storage
-uploads/
-storage/
+# Uploads & Storage (runtime directories only — keep source modules tracked)
+/uploads/
+/storage/
 
 # Database Files
 *.db
