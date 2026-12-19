@@ -11,6 +11,7 @@ import {
   featuredCreators,
   filterMeta,
   getBySlug,
+  getProductAccess,
   getSellerProduct,
   listPublic,
   listSellerProductsHandler,
@@ -47,6 +48,12 @@ publicProductsRouter.get('/trending', validate({ query: listLimitQuerySchema }),
 publicProductsRouter.get('/recent', validate({ query: listLimitQuerySchema }), recent);
 publicProductsRouter.get('/featured-creators', validate({ query: featuredQuerySchema }), featuredCreators);
 publicProductsRouter.get('/filters/meta', filterMeta);
+publicProductsRouter.get(
+  '/:slug/access',
+  optionalAuth,
+  validate({ params: productSlugParams }),
+  getProductAccess,
+);
 publicProductsRouter.get('/:slug', optionalAuth, validate({ params: productSlugParams }), getBySlug);
 
 /** Seller product management: mounted at /api/v1/seller/products */

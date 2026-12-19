@@ -3,13 +3,15 @@ import { col } from '../../config/db.js';
 import {
   COLLECTIONS,
   NOTIFICATION_TYPES,
+  ORDER_STATUS,
+  PAYMENT_STATUS,
   PRODUCT_STATUS,
   ROLE_VALUES,
 } from '../../config/constants.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { ok, paginationMeta } from '../../utils/http.js';
 import { asyncHandler } from '../../utils/http.js';
-import { effectivePrice } from '../../utils/money.js';
+import { effectivePrice, round2 } from '../../utils/money.js';
 import { slugify } from '../../utils/slug.js';
 import { deletePrivateFile, savePrivateFile, uploadImage } from '../../utils/storage.js';
 import { logActivity, notifyAdmins, notifyUserById } from '../../utils/notify.js';
@@ -117,6 +119,63 @@ export const getBySlug = asyncHandler(async (req, res) => {
     return ok(res, sellerProductView(product), { message: 'Product fetched (preview)' });
   }
   return ok(res, publicProductDetail(product), { message: 'Product fetched' });
+});
+
+/**
+ * Buyer entitlement for a product: is it free, owned, and if so which paid order unlocks
+ * the download. Never exposes storage keys or the external download URL itself - those are
+ * only returned by the buyer-only download endpoint after an ownership check.
+ */
+export const getProductAccess = asyncHandler(async (req, res) => {
+  const product = await findProductBySlug(req.valid.params.slug);
+  if (!product) throw ApiError.notFound('Product not found.', 'PRODUCT_NOT_FOUND');
+
+  const auth = req.auth;
+  if (product.status !== PRODUCT_STATUS.APPROVED) {
+    const privileged = Boolean(auth && (auth.role === 'admin' || auth.userId === product.sellerId));
+    if (!privileged) throw ApiError.notFound('Product not found.', 'PRODUCT_NOT_FOUND');
+  }
+
+  const productId = String(product._id);
+  const price = round2(effectivePrice(product));
+  const payload = {
+    productId,
+    slug: product.slug,
+    price,
+    isFree: price <= 0,
+    authenticated: Boolean(auth),
+    isOwner: Boolean(auth && auth.userId === product.sellerId),
+    isAdmin: Boolean(auth && auth.role === 'admin'),
+    canBuy: Boolean(auth && auth.role === 'buyer'),
+    owned: false,
+    entitlement: null,
+  };
+
+  if (auth && auth.role === 'buyer') {
+    const order = await col(COLLECTIONS.ORDER).findOne(
+      {
+        buyerId: auth.userId,
+        status: ORDER_STATUS.PAID,
+        'payment.status': PAYMENT_STATUS.PAID,
+        'items.productId': productId,
+      },
+      { sort: { 'payment.paidAt': -1, createdAt: -1 } },
+    );
+    if (order) {
+      const item = (order.items || []).find((i) => i.productId === productId);
+      payload.owned = true;
+      payload.entitlement = {
+        orderId: order.orderId,
+        productId,
+        paidAt: order.payment?.paidAt || order.createdAt || null,
+        gateway: order.payment?.gateway || null,
+        source: order.payment?.gateway === 'free' ? 'free' : 'purchase',
+        hasFile: Boolean(item?.digitalFile?.storageKey || item?.digitalFile?.externalUrl),
+      };
+    }
+  }
+
+  return ok(res, payload, { message: 'Product access fetched' });
 });
 
 // ---------------------------------------------------------------------------
