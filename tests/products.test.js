@@ -55,7 +55,7 @@ test('products: seller submission, admin moderation and public catalog lifecycle
   assert.equal(product.discountAmount, 10);
   assert.equal(product.sellerId, seller.user.id);
   assert.equal(product.sellerName, 'Maya Seller');
-  assert.deepEqual(Object.keys(product.digitalFile).sort(), ['fileName', 'mimeType', 'size']);
+  assert.deepEqual(Object.keys(product.digitalFile).sort(), ['externalUrl', 'fileName', 'mimeType', 'size']);
   assert.ok(!JSON.stringify(created.body).includes('storageKey'));
   assert.ok(!JSON.stringify(created.body).includes('digital/'));
   assert.equal(product.fileSize, '22 B');
@@ -166,7 +166,9 @@ test('products: validation, media uploads and pricing rules', async () => {
     .field('fileType', 'zip')
     .field('thumbnail', 'https://example.com/t.jpg');
   assert.equal(noFile.status, 422);
-  assert.ok(noFile.body.errors.some((e) => e.field === 'digitalFile'));
+  assert.ok(
+    noFile.body.errors.some((e) => e.field === 'digitalFileUrl' || e.field === 'digitalFile'),
+  );
 
   // Disallowed digital file extension
   const exeFile = await request(app)
