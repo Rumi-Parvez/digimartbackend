@@ -13,6 +13,7 @@ import { notificationsRouter } from './modules/notifications/notifications.route
 import { adminCoreRouter } from './modules/admin/admin.routes.js';
 import { publicRouter } from './modules/public/public.routes.js';
 import { blogsRouter } from './modules/blogs/blogs.routes.js';
+import { paymentsRouter } from './modules/payments/payments.routes.js';
 import { adminWithdrawalsRouter, withdrawalsRouter } from './modules/withdrawals/withdrawals.routes.js';
 
 /** All API routes are mounted under /api/v1 */
@@ -33,6 +34,7 @@ apiRouter.use('/', publicRouter);
 apiRouter.use('/cart', cartRouter);
 apiRouter.use('/wishlist', wishlistRouter);
 apiRouter.use('/orders', ordersRouter);
+apiRouter.use('/payments', paymentsRouter);
 apiRouter.use('/downloads', downloadsRouter);
 apiRouter.use('/dashboard', dashboardRouter);
 

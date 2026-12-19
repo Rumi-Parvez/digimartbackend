@@ -1,0 +1,671 @@
+import { col } from '../../config/db.js';
+import { env } from '../../config/env.js';
+import {
+  COLLECTIONS,
+  NOTIFICATION_TYPES,
+  ORDER_STATUS,
+  PAYMENT_GATEWAY,
+  PAYMENT_STATUS,
+} from '../../config/constants.js';
+import { ApiError } from '../../utils/ApiError.js';
+import { logger } from '../../utils/logger.js';
+import { round2 } from '../../utils/money.js';
+import { logActivity, notifyUserById } from '../../utils/notify.js';
+import { buyerOrderView, settleOrderAsPaid } from '../orders/orders.service.js';
+import { getStripe } from './stripe.client.js';
+
+const STRIPE_CURRENCY = 'usd';
+const MIN_CHECKOUT_AMOUNT_CENTS = 50;
+
+function toCents(amount) {
+  return Math.round((Number(amount) || 0) * 100);
+}
+
+function truncate(value, max) {
+  const str = String(value ?? '');
+  return str.length > max ? `${str.slice(0, max - 1)}…` : str;
+}
+
+function requireStripe() {
+  const stripe = getStripe();
+  if (!stripe) {
+    throw ApiError.serviceUnavailable(
+      'Online payments are not configured yet. Please try again later.',
+      'PAYMENT_GATEWAY_UNAVAILABLE',
+    );
+  }
+  return stripe;
+}
+
+function normalizeStripeError(err) {
+  if (err?.isApiError) return err;
+  const message = err?.raw?.message || err?.message || 'Stripe request failed.';
+  logger.error({ stripeType: err?.type, stripeCode: err?.code, message }, 'Stripe API error');
+  return new ApiError(502, 'PAYMENT_PROVIDER_ERROR', `Payment provider error: ${message}`);
+}
+
+// ---------------------------------------------------------------------------
+// Stripe Checkout: create session
+// ---------------------------------------------------------------------------
+
+export async function createCheckoutSession({ user, orderId }) {
+  const orders = col(COLLECTIONS.ORDER);
+  const order = await orders.findOne({ orderId, buyerId: user.id });
+  if (!order) throw ApiError.notFound('Order not found.', 'ORDER_NOT_FOUND');
+
+  if (order.payment?.status === PAYMENT_STATUS.PAID || order.status === ORDER_STATUS.PAID) {
+    return {
+      alreadyPaid: true,
+      free: false,
+      url: null,
+      sessionId: order.payment?.checkoutSessionId || null,
+      orderId: order.orderId,
+      order: buyerOrderView(order),
+    };
+  }
+  if (order.status === ORDER_STATUS.REFUNDED || order.payment?.status === 'refunded') {
+    throw ApiError.conflict('This order has been refunded and cannot be paid again.', 'ORDER_REFUNDED');
+  }
+
+  // Legacy/free pending orders: settle immediately without contacting Stripe.
+  if (round2(order.totalAmount) <= 0) {
+    const settled = await settleOrderAsPaid(order.orderId, {
+      gateway: PAYMENT_GATEWAY.FREE,
+      transactionId: `FREE-${order.orderId}`,
+      amount: 0,
+      gatewayMeta: { type: 'free_claim', verifiedBy: 'checkout' },
+    });
+    return {
+      alreadyPaid: false,
+      free: true,
+      url: null,
+      sessionId: null,
+      orderId: order.orderId,
+      order: buyerOrderView(settled.order),
+    };
+  }
+
+  const total = round2(order.totalAmount);
+  const amountCents = toCents(total);
+  if (amountCents < MIN_CHECKOUT_AMOUNT_CENTS) {
+    throw new ApiError(
+      422,
+      'AMOUNT_TOO_SMALL',
+      'This order total is below the card processing minimum ($0.50). Please contact support.',
+    );
+  }
+
+  const paidItems = (order.items || []).filter((item) => round2(item.unitPrice) > 0);
+  if (paidItems.length === 0) {
+    throw ApiError.conflict('This order has no payable items.', 'NO_PAYABLE_ITEMS');
+  }
+  const lineTotalCents = paidItems.reduce((sum, item) => sum + toCents(item.unitPrice), 0);
+  if (lineTotalCents !== amountCents) {
+    logger.error({ orderId: order.orderId, lineTotalCents, amountCents }, 'Order totals could not be reconciled');
+    throw ApiError.conflict('Order totals could not be reconciled. Please create a new order.', 'ORDER_TOTAL_MISMATCH');
+  }
+
+  const stripe = requireStripe();
+  const successUrl = `${env.FRONTEND_URL}/payment/success?orderId=${encodeURIComponent(order.orderId)}&session_id={CHECKOUT_SESSION_ID}`;
+  const cancelUrl = `${env.FRONTEND_URL}/payment/cancel?orderId=${encodeURIComponent(order.orderId)}&session_id={CHECKOUT_SESSION_ID}`;
+
+  const sessionParams = {
+    mode: 'payment',
+    // PixelMart handles its own pricing/fulfilment; opt out of Stripe Managed Payments
+    // (which otherwise requires per-product tax codes before a session can be created).
+    managed_payments: { enabled: false },
+    line_items: paidItems.map((item) => {
+      const descriptionParts = [];
+      if (item.sellerName) descriptionParts.push(`by ${item.sellerName}`);
+      if (item.fileType) descriptionParts.push(String(item.fileType).toUpperCase());
+      descriptionParts.push('Digital download');
+      return {
+        quantity: 1,
+        price_data: {
+          currency: STRIPE_CURRENCY,
+          unit_amount: toCents(item.unitPrice),
+          product_data: {
+            name: truncate(item.name || 'Digital product', 120),
+            description: truncate(descriptionParts.join(' • '), 200),
+          },
+        },
+      };
+    }),
+    customer_email: order.buyerEmail || undefined,
+    client_reference_id: order.orderId,
+    metadata: {
+      orderId: order.orderId,
+      buyerId: order.buyerId,
+    },
+    payment_intent_data: {
+      description: `PixelMart order ${order.orderId}`,
+      metadata: {
+        orderId: order.orderId,
+        buyerId: order.buyerId,
+      },
+    },
+    success_url: successUrl,
+    cancel_url: cancelUrl,
+  };
+
+  let session;
+  try {
+    session = await stripe.checkout.sessions.create(sessionParams);
+  } catch (err) {
+    throw normalizeStripeError(err);
+  }
+  if (!session?.id || !session?.url) {
+    throw new ApiError(502, 'PAYMENT_PROVIDER_ERROR', 'Stripe did not return a checkout URL. Please try again.');
+  }
+
+  const now = new Date();
+  const updated = await orders.findOneAndUpdate(
+    { _id: order._id, 'payment.status': { $ne: PAYMENT_STATUS.PAID } },
+    {
+      $set: {
+        status: ORDER_STATUS.PENDING,
+        'payment.status': PAYMENT_STATUS.UNPAID,
+        'payment.gateway': PAYMENT_GATEWAY.STRIPE,
+        'payment.checkoutSessionId': session.id,
+        'payment.failureReason': null,
+        'payment.cancelReason': null,
+        'payment.cancelledAt': null,
+        'payment.gatewayMeta.checkoutSessionId': session.id,
+        'payment.gatewayMeta.checkoutStatus': session.status || 'open',
+        'payment.gatewayMeta.checkoutStartedAt': now.toISOString(),
+        updatedAt: now,
+      },
+    },
+    { returnDocument: 'after' },
+  );
+
+  if (!updated) {
+    const fresh = await orders.findOne({ orderId: order.orderId });
+    const alreadyPaid = fresh?.payment?.status === PAYMENT_STATUS.PAID;
+    return {
+      alreadyPaid,
+      free: false,
+      url: null,
+      sessionId: null,
+      orderId: order.orderId,
+      order: fresh ? buyerOrderView(fresh) : null,
+    };
+  }
+
+  return {
+    alreadyPaid: false,
+    free: false,
+    url: session.url,
+    sessionId: session.id,
+    orderId: order.orderId,
+    order: buyerOrderView(updated),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Settle a verified paid Stripe Checkout Session (used by /verify and webhook)
+// ---------------------------------------------------------------------------
+
+async function settleFromStripeSession(session, { source }) {
+  const orderId = session?.metadata?.orderId;
+  if (!orderId) {
+    logger.warn({ sessionId: session?.id, source }, 'Stripe session is missing orderId metadata');
+    return { ignored: true, reason: 'missing_order_metadata' };
+  }
+
+  const orders = col(COLLECTIONS.ORDER);
+  let order = await orders.findOne({ orderId });
+  if (!order) {
+    logger.warn({ orderId, sessionId: session?.id, source }, 'Stripe session references an unknown order');
+    return { ignored: true, reason: 'order_not_found' };
+  }
+  if (session.metadata?.buyerId && session.metadata.buyerId !== order.buyerId) {
+    logger.error({ orderId, sessionId: session.id, source }, 'Stripe session buyer does not match order buyer');
+    return { ignored: true, reason: 'buyer_mismatch' };
+  }
+  if (session.payment_status !== 'paid') {
+    return { ignored: true, reason: 'not_paid', order };
+  }
+
+  const expected = toCents(order.totalAmount);
+  const paid = Number(session.amount_total);
+  if (!Number.isFinite(paid) || paid !== expected) {
+    logger.error({ orderId, sessionId: session.id, expected, paid, source }, 'Stripe amount mismatch - refusing to settle');
+    throw ApiError.conflict(
+      'The paid amount does not match this order total. Payment was flagged for review.',
+      'PAYMENT_AMOUNT_MISMATCH',
+    );
+  }
+  const currency = String(session.currency || '').toLowerCase();
+  if (currency && currency !== STRIPE_CURRENCY) {
+    logger.error({ orderId, sessionId: session.id, currency, source }, 'Stripe currency mismatch - refusing to settle');
+    throw ApiError.conflict('The payment currency does not match this order.', 'PAYMENT_CURRENCY_MISMATCH');
+  }
+  if (order.payment?.status === PAYMENT_STATUS.PAID) {
+    return { ignored: false, order, alreadyPaid: true };
+  }
+  if (order.status === ORDER_STATUS.REFUNDED || order.payment?.status === 'refunded') {
+    logger.warn({ orderId, sessionId: session.id, source }, 'Paid Stripe session for a refunded order - ignoring');
+    return { ignored: true, reason: 'order_refunded', order };
+  }
+
+  // A cancelled order can still be paid on an older open Stripe session. Because Stripe
+  // confirms the money was captured, revive the order and fulfil it instead of losing the payment.
+  if (order.status === ORDER_STATUS.CANCELLED || order.payment?.status === PAYMENT_STATUS.CANCELLED) {
+    const revived = await orders.findOneAndUpdate(
+      { _id: order._id, 'payment.status': { $ne: PAYMENT_STATUS.PAID } },
+      {
+        $set: {
+          status: ORDER_STATUS.PENDING,
+          'payment.status': PAYMENT_STATUS.UNPAID,
+          'payment.cancelReason': null,
+          'payment.cancelledAt': null,
+          updatedAt: new Date(),
+        },
+      },
+      { returnDocument: 'after' },
+    );
+    if (revived) order = revived;
+  }
+
+  const paymentIntentId =
+    typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id || null;
+  const transactionId = paymentIntentId || session.id;
+
+  const settled = await settleOrderAsPaid(order.orderId, {
+    gateway: PAYMENT_GATEWAY.STRIPE,
+    transactionId,
+    amount: round2(paid / 100),
+    paidAt: new Date(),
+    gatewayMeta: {
+      stripeSessionId: session.id,
+      checkoutStatus: session.status || 'complete',
+      paymentStatus: session.payment_status,
+      paymentIntentId,
+      amountTotal: paid,
+      currency,
+      customerEmail: session.customer_details?.email || order.buyerEmail || null,
+      verifiedVia: source,
+    },
+  });
+
+  return { ignored: false, order: settled.order, alreadyPaid: settled.alreadyPaid };
+}
+
+export async function verifyCheckoutPayment({ user, orderId, sessionId }) {
+  const orders = col(COLLECTIONS.ORDER);
+  const order = await orders.findOne({ orderId, buyerId: user.id });
+  if (!order) throw ApiError.notFound('Order not found.', 'ORDER_NOT_FOUND');
+
+  if (order.payment?.status === PAYMENT_STATUS.PAID) {
+    return {
+      order: buyerOrderView(order),
+      paid: true,
+      alreadyPaid: true,
+      paymentStatus: PAYMENT_STATUS.PAID,
+    };
+  }
+
+  const sid = sessionId || order.payment?.checkoutSessionId;
+  if (!sid) {
+    throw ApiError.conflict('No checkout session was found for this order. Please start payment again.', 'NO_ACTIVE_CHECKOUT');
+  }
+
+  const stripe = requireStripe();
+  let session;
+  try {
+    session = await stripe.checkout.sessions.retrieve(sid);
+  } catch (err) {
+    throw normalizeStripeError(err);
+  }
+  if (!session?.metadata?.orderId || session.metadata.orderId !== order.orderId) {
+    throw ApiError.conflict('This checkout session does not belong to this order.', 'SESSION_ORDER_MISMATCH');
+  }
+  if (session.metadata?.buyerId && session.metadata.buyerId !== user.id) {
+    throw ApiError.conflict('This checkout session does not belong to this order.', 'SESSION_ORDER_MISMATCH');
+  }
+
+  if (session.payment_status !== 'paid') {
+    return {
+      order: buyerOrderView(order),
+      paid: false,
+      alreadyPaid: false,
+      paymentStatus: order.payment?.status || PAYMENT_STATUS.UNPAID,
+      stripePaymentStatus: session.payment_status || 'unpaid',
+      sessionStatus: session.status || 'open',
+    };
+  }
+
+  const result = await settleFromStripeSession(session, { source: 'verify_endpoint' });
+  const fresh = await orders.findOne({ orderId });
+  return {
+    order: buyerOrderView(fresh),
+    paid: fresh?.payment?.status === PAYMENT_STATUS.PAID,
+    alreadyPaid: Boolean(result.alreadyPaid),
+    paymentStatus: fresh?.payment?.status || PAYMENT_STATUS.UNPAID,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Failure / cancellation transitions (buyer-reported or webhook-driven)
+// ---------------------------------------------------------------------------
+
+async function transitionUnpaidOrder(order, { orderStatus, paymentStatus, reason, sessionId, extraMeta = {} }) {
+  const orders = col(COLLECTIONS.ORDER);
+  const now = new Date();
+  const set = {
+    status: orderStatus,
+    'payment.status': paymentStatus,
+    'payment.gateway': order.payment?.gateway || PAYMENT_GATEWAY.STRIPE,
+    'payment.failureReason': paymentStatus === PAYMENT_STATUS.FAILED ? reason || null : order.payment?.failureReason ?? null,
+    'payment.cancelReason': paymentStatus === PAYMENT_STATUS.CANCELLED ? reason || null : order.payment?.cancelReason ?? null,
+    'payment.cancelledAt': paymentStatus === PAYMENT_STATUS.CANCELLED ? now : null,
+    updatedAt: now,
+  };
+  if (sessionId) {
+    set['payment.checkoutSessionId'] = sessionId;
+    set['payment.gatewayMeta.stripeSessionId'] = sessionId;
+  }
+  for (const [key, value] of Object.entries(extraMeta)) {
+    set[`payment.gatewayMeta.${key}`] = value;
+  }
+
+  return orders.findOneAndUpdate(
+    { _id: order._id, 'payment.status': { $ne: PAYMENT_STATUS.PAID } },
+    { $set: set },
+    { returnDocument: 'after' },
+  );
+}
+
+async function notifyOrderStakeholders(order, kind, { reason, extraMeta = {} }) {
+  const amount = round2(order.totalAmount);
+  const currency = order.currency || 'USD';
+  const safeReason = reason ? truncate(reason, 240) : null;
+  const sellerIds = [...new Set((order.items || []).map((item) => item.sellerId).filter(Boolean))];
+  const gateway = order.payment?.gateway || PAYMENT_GATEWAY.STRIPE;
+
+  if (kind === 'failed') {
+    const meta = {
+      orderId: order.orderId,
+      amount,
+      currency,
+      status: 'failed',
+      gateway,
+      transactionId: order.payment?.transactionId || null,
+      reason: safeReason,
+      ...extraMeta,
+    };
+    await notifyUserById(order.buyerId, {
+      audience: 'buyer',
+      type: NOTIFICATION_TYPES.PAYMENT_FAILED,
+      title: 'Payment failed',
+      message: `Payment for order ${order.orderId} (${amount.toFixed(2)} ${currency}) failed${safeReason ? `: ${safeReason}` : ''}. No amount was deducted. You can retry checkout anytime.`,
+      link: `/payment/fail?orderId=${encodeURIComponent(order.orderId)}`,
+      meta,
+    });
+    for (const sellerId of sellerIds) {
+      await notifyUserById(sellerId, {
+        audience: 'seller',
+        type: NOTIFICATION_TYPES.PAYMENT_FAILED,
+        title: 'Buyer payment failed',
+        message: `Payment for order ${order.orderId} (${amount.toFixed(2)} ${currency}) containing your product(s) failed${safeReason ? `: ${safeReason}` : ''}. The buyer can retry checkout.`,
+        link: '/dashboard/seller/sales',
+        meta: { orderId: order.orderId, amount, currency, status: 'failed', reason: safeReason },
+      });
+    }
+    await logActivity({
+      actor: { userId: null, role: 'system', name: 'Payment gateway' },
+      action: 'payment.failed',
+      targetType: 'order',
+      targetId: order.orderId,
+      title: 'Payment failed',
+      message: `Payment for order ${order.orderId} (${amount.toFixed(2)} ${currency}) failed${safeReason ? `: ${safeReason}` : ''}.`,
+      meta,
+    });
+    return;
+  }
+
+  if (kind === 'cancelled') {
+    const meta = {
+      orderId: order.orderId,
+      amount,
+      currency,
+      status: 'cancelled',
+      gateway,
+      reason: safeReason,
+      ...extraMeta,
+    };
+    await notifyUserById(order.buyerId, {
+      audience: 'buyer',
+      type: NOTIFICATION_TYPES.PAYMENT_CANCELLED,
+      title: 'Payment cancelled',
+      message: `Checkout for order ${order.orderId} (${amount.toFixed(2)} ${currency}) was cancelled. No charge was made - you can resume payment anytime.`,
+      link: `/payment?orderId=${encodeURIComponent(order.orderId)}`,
+      meta,
+    });
+    for (const sellerId of sellerIds) {
+      await notifyUserById(sellerId, {
+        audience: 'seller',
+        type: NOTIFICATION_TYPES.PAYMENT_CANCELLED,
+        title: 'Buyer cancelled payment',
+        message: `Buyer cancelled checkout for order ${order.orderId} (${amount.toFixed(2)} ${currency}). Each unpaid order stays open for a retry.`,
+        link: '/dashboard/seller/sales',
+        meta: { orderId: order.orderId, amount, currency, status: 'cancelled', reason: safeReason },
+      });
+    }
+    await logActivity({
+      actor: { userId: null, role: 'system', name: 'Payment gateway' },
+      action: 'payment.cancelled',
+      targetType: 'order',
+      targetId: order.orderId,
+      title: 'Payment cancelled',
+      message: `Checkout for order ${order.orderId} (${amount.toFixed(2)} ${currency}) was cancelled before payment.`,
+      meta,
+    });
+  }
+}
+
+export async function cancelCheckoutPayment({ user, orderId, sessionId, reason }) {
+  const orders = col(COLLECTIONS.ORDER);
+  const order = await orders.findOne({ orderId, buyerId: user.id });
+  if (!order) throw ApiError.notFound('Order not found.', 'ORDER_NOT_FOUND');
+
+  if (order.payment?.status === PAYMENT_STATUS.PAID || order.status === ORDER_STATUS.PAID) {
+    return { order: buyerOrderView(order), cancelled: false, failed: false, alreadyPaid: true };
+  }
+  if (order.status === ORDER_STATUS.CANCELLED && order.payment?.status === PAYMENT_STATUS.CANCELLED) {
+    return { order: buyerOrderView(order), cancelled: true, failed: false, alreadyPaid: false };
+  }
+
+  const cleanedReason = truncate(
+    (reason || '').trim() || 'Checkout was cancelled before payment was completed.',
+    260,
+  );
+  const updated = await transitionUnpaidOrder(order, {
+    orderStatus: ORDER_STATUS.CANCELLED,
+    paymentStatus: PAYMENT_STATUS.CANCELLED,
+    reason: cleanedReason,
+    sessionId: sessionId || order.payment?.checkoutSessionId || null,
+    extraMeta: {
+      cancelReason: cleanedReason,
+      cancelReportedAt: new Date().toISOString(),
+      source: 'buyer_cancel',
+    },
+  });
+
+  if (!updated || updated.payment?.status === PAYMENT_STATUS.PAID) {
+    const fresh = await orders.findOne({ orderId });
+    return {
+      order: buyerOrderView(fresh),
+      cancelled: false,
+      failed: false,
+      alreadyPaid: fresh?.payment?.status === PAYMENT_STATUS.PAID,
+    };
+  }
+
+  await notifyOrderStakeholders(updated, 'cancelled', { reason: cleanedReason });
+  return { order: buyerOrderView(updated), cancelled: true, failed: false, alreadyPaid: false };
+}
+
+export async function failCheckoutPayment({ user, orderId, sessionId, reason }) {
+  const orders = col(COLLECTIONS.ORDER);
+  const order = await orders.findOne({ orderId, buyerId: user.id });
+  if (!order) throw ApiError.notFound('Order not found.', 'ORDER_NOT_FOUND');
+
+  if (order.payment?.status === PAYMENT_STATUS.PAID || order.status === ORDER_STATUS.PAID) {
+    return { order: buyerOrderView(order), failed: false, cancelled: false, alreadyPaid: true };
+  }
+  if (order.status === ORDER_STATUS.FAILED && order.payment?.status === PAYMENT_STATUS.FAILED) {
+    return { order: buyerOrderView(order), failed: true, cancelled: false, alreadyPaid: false };
+  }
+
+  const cleanedReason = truncate(
+    (reason || '').trim() || 'The payment was declined or could not be completed.',
+    260,
+  );
+  const updated = await transitionUnpaidOrder(order, {
+    orderStatus: ORDER_STATUS.FAILED,
+    paymentStatus: PAYMENT_STATUS.FAILED,
+    reason: cleanedReason,
+    sessionId: sessionId || order.payment?.checkoutSessionId || null,
+    extraMeta: {
+      failureReason: cleanedReason,
+      failureReportedAt: new Date().toISOString(),
+      source: 'buyer_fail',
+    },
+  });
+
+  if (!updated || updated.payment?.status === PAYMENT_STATUS.PAID) {
+    const fresh = await orders.findOne({ orderId });
+    return {
+      order: buyerOrderView(fresh),
+      failed: false,
+      cancelled: false,
+      alreadyPaid: fresh?.payment?.status === PAYMENT_STATUS.PAID,
+    };
+  }
+
+  await notifyOrderStakeholders(updated, 'failed', { reason: cleanedReason });
+  return { order: buyerOrderView(updated), failed: true, cancelled: false, alreadyPaid: false };
+}
+
+// ---------------------------------------------------------------------------
+// Stripe webhook (authoritative server-to-server notifications)
+// ---------------------------------------------------------------------------
+
+async function markFailedFromSession(session, reason, source) {
+  const orderId = session?.metadata?.orderId;
+  if (!orderId) return null;
+  const orders = col(COLLECTIONS.ORDER);
+  const order = await orders.findOne({ orderId });
+  if (!order) return null;
+  if (order.payment?.status === PAYMENT_STATUS.PAID) return null;
+  if (order.status === ORDER_STATUS.FAILED && order.payment?.status === PAYMENT_STATUS.FAILED) return null;
+
+  // Ignore stale events from an old session when the buyer already started a newer checkout.
+  const currentSessionId = order.payment?.checkoutSessionId;
+  if (currentSessionId && session.id && currentSessionId !== session.id) {
+    logger.info({ orderId, staleSessionId: session.id, currentSessionId, source }, 'Ignoring stale session failure event');
+    return null;
+  }
+
+  const updated = await transitionUnpaidOrder(order, {
+    orderStatus: ORDER_STATUS.FAILED,
+    paymentStatus: PAYMENT_STATUS.FAILED,
+    reason,
+    sessionId: session.id || null,
+    extraMeta: {
+      failureReason: reason,
+      failureReportedAt: new Date().toISOString(),
+      source,
+      stripeSessionStatus: session.status || null,
+      stripePaymentStatus: session.payment_status || null,
+    },
+  });
+  if (!updated || updated.payment?.status === PAYMENT_STATUS.PAID) return null;
+  await notifyOrderStakeholders(updated, 'failed', { reason, extraMeta: { source } });
+  return updated;
+}
+
+export async function handleStripeWebhook({ rawBody, signature, parsedBody }) {
+  const stripe = requireStripe();
+  let event;
+
+  if (env.STRIPE_WEBHOOK_SECRET) {
+    if (!signature) throw ApiError.badRequest('Missing Stripe signature header.', 'MISSING_WEBHOOK_SIGNATURE');
+    if (!rawBody || !rawBody.length) throw ApiError.badRequest('Missing raw webhook payload.', 'INVALID_WEBHOOK_PAYLOAD');
+    try {
+      event = stripe.webhooks.constructEvent(rawBody, signature, env.STRIPE_WEBHOOK_SECRET);
+    } catch (err) {
+      logger.warn({ message: err?.message }, 'Stripe webhook signature verification failed');
+      throw new ApiError(400, 'INVALID_WEBHOOK_SIGNATURE', 'Stripe webhook signature is invalid.');
+    }
+  } else {
+    // Development fallback when STRIPE_WEBHOOK_SECRET is not configured: the payload is untrusted,
+    // so every referenced checkout session is re-fetched and verified directly with Stripe below.
+    if (!parsedBody || typeof parsedBody !== 'object' || typeof parsedBody.type !== 'string') {
+      throw ApiError.badRequest('Invalid webhook payload.', 'INVALID_WEBHOOK_PAYLOAD');
+    }
+    event = parsedBody;
+  }
+
+  const type = event.type;
+  const handledTypes = new Set([
+    'checkout.session.completed',
+    'checkout.session.async_payment_succeeded',
+    'checkout.session.async_payment_failed',
+    'checkout.session.expired',
+  ]);
+  if (!handledTypes.has(type)) {
+    return { received: true, handled: false, type };
+  }
+
+  const object = event.data?.object || {};
+  const sessionId = object.id;
+  if (!sessionId) throw ApiError.badRequest('Webhook event is missing a checkout session id.', 'INVALID_WEBHOOK_PAYLOAD');
+
+  let session;
+  try {
+    session = await stripe.checkout.sessions.retrieve(sessionId);
+  } catch (err) {
+    throw normalizeStripeError(err);
+  }
+
+  if (type === 'checkout.session.completed' || type === 'checkout.session.async_payment_succeeded') {
+    if (session.payment_status !== 'paid') {
+      return { received: true, handled: true, type, settled: false, reason: 'awaiting_payment' };
+    }
+    const result = await settleFromStripeSession(session, { source: `webhook:${type}` });
+    return {
+      received: true,
+      handled: true,
+      type,
+      settled: !result.ignored,
+      alreadyPaid: Boolean(result.alreadyPaid),
+      orderId: session.metadata?.orderId || null,
+    };
+  }
+
+  if (type === 'checkout.session.async_payment_failed') {
+    const reason = 'The payment failed or was declined by the payment provider.';
+    const order = await markFailedFromSession(session, reason, `webhook:${type}`);
+    return {
+      received: true,
+      handled: true,
+      type,
+      failed: Boolean(order),
+      orderId: session.metadata?.orderId || null,
+    };
+  }
+
+  // checkout.session.expired
+  const reason = 'The checkout session expired before payment was completed.';
+  const order = await markFailedFromSession(session, reason, `webhook:${type}`);
+  return {
+    received: true,
+    handled: true,
+    type,
+    failed: Boolean(order),
+    orderId: session.metadata?.orderId || null,
+  };
+}
