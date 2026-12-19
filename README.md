@@ -69,22 +69,44 @@ Validated at boot with Zod — the process exits if required values are missing.
 
 ## Deploying on Vercel
 
-Vercel detects the default Express app exported by `src/app.js`; no custom build command or `vercel.json`
-is needed. API requests connect to MongoDB on demand, while the existing `npm run dev` and `npm start`
-commands continue to run the standalone server locally.
+Set the Vercel project's **Root Directory** to `digimartbackend`. Vercel detects the default Express app
+exported by `src/app.js` and serves it as a Function; the official Express integration does not require
+a custom build command, output directory, or `vercel.json`. The API routes, body parsing, CORS, error
+handler, and lazy MongoDB connection are part of that exported app. The standalone `src/server.js`
+continues to start the HTTP and Socket.IO servers for local development.
 
-Configure the environment variables in the Vercel project for each deployment environment. At minimum,
-set `MONGODB_CLIENT_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `CORS_ORIGINS`, and `API_PUBLIC_URL`.
-Use the frontend origin for `BETTER_AUTH_URL` and `CORS_ORIGINS`, and the deployed backend origin for
-`API_PUBLIC_URL`. Set `FRONTEND_URL` to the frontend origin and configure the Stripe keys and webhook
-signing secret if Stripe payments are enabled.
+Configure these values in the Vercel project's Environment Variables for every environment you deploy:
 
-Vercel's filesystem is temporary, so local file storage is not durable. Configure S3-compatible storage
-for digital product files (`STORAGE_DRIVER=s3` and the `S3_*` variables), and set `IMGBB_API_KEY` for
-public images; otherwise those uploads use temporary local storage. Vercel Functions also impose a
-request-body size limit, so large product uploads may exceed the platform limit even when
-`MAX_DIGITAL_FILE_MB` is higher. The existing Socket.IO server is started only by `src/server.js`;
-Vercel Functions do not provide the persistent server needed for Socket.IO connections.
+| Variable | Deployment value |
+| --- | --- |
+| `MONGODB_CLIENT_URL` | Reachable MongoDB Atlas connection string; allow Vercel network access in Atlas |
+| `DATABASE_NAME` | Application database name (normally `DigiMart_DB`) |
+| `BETTER_AUTH_SECRET` | Same secret configured in the frontend Better Auth app |
+| `BETTER_AUTH_URL` | Deployed frontend origin |
+| `CORS_ORIGINS` | Comma-separated exact frontend origins, without trailing slashes |
+| `API_PUBLIC_URL` | Deployed backend origin, without `/api/v1` |
+| `FRONTEND_URL` | Deployed frontend origin used by Stripe redirect URLs |
+
+Set `NEXT_PUBLIC_API_URL` in the frontend deployment to `<API_PUBLIC_URL>/api/v1`. Keep
+`NEXT_PUBLIC_API_URL`, `CORS_ORIGINS`, and Better Auth URLs in sync when using preview deployments.
+The API's `/health` route does not require MongoDB; database-backed requests connect on demand and
+reuse the MongoDB client across warm Function invocations.
+
+For production uploads, set `STORAGE_DRIVER=s3` and all required `S3_*` values for private digital
+files, and set `IMGBB_API_KEY` for public images. Vercel's filesystem is temporary, so the local
+storage fallback is suitable only for development and disposable uploads. Vercel's request-size limit
+also means large multipart uploads may be rejected before the API's configured file-size limit applies;
+use direct-to-object-storage uploads for files beyond the platform limit.
+
+Stripe webhooks use `POST /api/v1/payments/webhook`. The raw JSON parser is mounted before JSON parsing;
+set `STRIPE_SECRET_KEY` and the matching `STRIPE_WEBHOOK_SECRET` in Vercel, then configure the Stripe
+endpoint to use the deployed API URL. Never route this endpoint through middleware that parses or changes
+the request body first.
+
+Socket.IO works with the local HTTP server started by `src/server.js`, but Vercel Functions do not keep
+the persistent connections it requires. Socket.IO pushes are therefore unavailable on Vercel; use a
+separately hosted persistent Socket.IO service or a managed realtime provider if production live events
+are required. The REST notification endpoints remain available.
 
 ## Scripts
 

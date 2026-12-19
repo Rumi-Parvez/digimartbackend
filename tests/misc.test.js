@@ -22,6 +22,14 @@ after(async () => {
   await boot.dbMod.closeDb();
 });
 
+test('deployment: default-exported Express app serves API routes without a custom listener', async () => {
+  const { default: serverlessApp } = await import('../src/app.js');
+  const res = await request(serverlessApp).get('/api/v1/categories');
+
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.ok(Array.isArray(res.body.data.categories));
+});
+
 async function approvedProduct(app, admin, sellerCookie, fields) {
   const res = await createProductRequest(app, sellerCookie, { fields });
   assert.equal(res.status, 201, JSON.stringify(res.body));
