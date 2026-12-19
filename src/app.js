@@ -13,7 +13,7 @@ import { ApiError } from './utils/ApiError.js';
 import { logger } from './utils/logger.js';
 import { UPLOADS_DIR } from './utils/storage.js';
 
-function createApp() {
+export function createApp() {
   const app = express();
 
   app.disable('x-powered-by');
@@ -154,6 +154,4 @@ function createApp() {
   return app;
 }
 
-const app = createApp();
-
-export default app;
+export default createApp();

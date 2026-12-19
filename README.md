@@ -69,8 +69,8 @@ Validated at boot with Zod — the process exits if required values are missing.
 
 ## Deploying on Vercel
 
-Set the Vercel project's **Root Directory** to `digimartbackend`. Vercel detects the default Express app
-exported by `src/app.js` and serves it as a Function; the official Express integration does not require
+Set the Vercel project's **Root Directory** to `digimartbackend`. The package entry points at the default
+Express app exported by `src/app.js`, which Vercel serves as a Function; the official integration does not require
 a custom build command, output directory, or `vercel.json`. The API routes, body parsing, CORS, error
 handler, and lazy MongoDB connection are part of that exported app. The standalone `src/server.js`
 continues to start the HTTP and Socket.IO servers for local development.

@@ -2,7 +2,7 @@
   "name": "digimartbackend",
   "version": "1.0.0",
   "description": "Digimart — Digital Product Marketplace REST API (Express + MongoDB)",
-  "main": "src/server.js",
+  "main": "src/app.js",
   "type": "module",
   "scripts": {
     "dev": "node --watch src/server.js",
