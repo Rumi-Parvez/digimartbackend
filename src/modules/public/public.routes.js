@@ -31,6 +31,7 @@ publicRouter.get(
       recent,
       featuredCreators,
       customerReviews,
+      reviewStatsRows,
       approvedProductsCount,
       sellersCount,
       buyersCount,
@@ -40,10 +41,23 @@ publicRouter.get(
       listRecent(8),
       listFeaturedCreators(8),
       col(COLLECTIONS.REVIEW).find({ rating: { $gte: 4 } }).sort({ createdAt: -1, _id: -1 }).limit(12).toArray(),
+      col(COLLECTIONS.REVIEW)
+        .aggregate([
+          {
+            $group: {
+              _id: null,
+              totalReviews: { $sum: 1 },
+              averageRating: { $avg: '$rating' },
+            },
+          },
+        ])
+        .toArray(),
       col(COLLECTIONS.PRODUCT).countDocuments({ status: PRODUCT_STATUS.APPROVED }),
       users.countDocuments({ role: ROLES.SELLER, blocked: { $ne: true } }),
       users.countDocuments({ role: ROLES.BUYER }),
     ]);
+
+    const reviewStats = reviewStatsRows[0] || { totalReviews: 0, averageRating: 0 };
 
     return ok(
       res,
@@ -58,6 +72,10 @@ publicRouter.get(
           sellers: sellersCount,
           buyers: buyersCount,
           assetTypes: CATEGORIES.length,
+          totalReviews: reviewStats.totalReviews,
+          averageRating: reviewStats.averageRating
+            ? Math.round(reviewStats.averageRating * 10) / 10
+            : 0,
         },
       },
       { message: 'Home data fetched' },
