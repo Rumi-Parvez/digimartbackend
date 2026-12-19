@@ -1,13 +1,17 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+
 import { env } from '../config/env.js';
 import { ApiError } from './ApiError.js';
 import { logger } from './logger.js';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../storage');
+const ROOT = process.env.VERCEL === '1'
+  ? path.join(os.tmpdir(), 'digimart-storage')
+  : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../storage');
 export const PRIVATE_DIR = path.join(ROOT, 'private');
 export const UPLOADS_DIR = path.join(ROOT, 'uploads');
 
@@ -173,7 +177,7 @@ export async function uploadImage(buffer, mime, originalName = 'image') {
   if (env.IMGBB_API_KEY) {
     const body = new URLSearchParams();
     body.set('image', buffer.toString('base64'));
-    body.set('name', safeFileName(path.parse(originalName).name).slice(0, 60) || 'pixelmart');
+    body.set('name', safeFileName(path.parse(originalName).name).slice(0, 60) || 'digimart');
     const res = await fetch(`${IMGBB_UPLOAD_URL}?key=${encodeURIComponent(env.IMGBB_API_KEY)}`, {
       method: 'POST',
       body,

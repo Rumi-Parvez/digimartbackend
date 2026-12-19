@@ -1,5 +1,7 @@
 import { ObjectId } from 'mongodb';
+
 import { col } from '../../config/db.js';
+
 import {
   COLLECTIONS,
   NOTIFICATION_TYPES,
@@ -553,7 +555,7 @@ export const approveProduct = asyncHandler(async (req, res) => {
     audience: 'seller',
     type: NOTIFICATION_TYPES.PRODUCT_APPROVED,
     title: 'Product approved',
-    message: `"${product.name}" has been approved and is now live on PixelMart.`,
+    message: `"${product.name}" has been approved and is now live on Digimart.`,
     link: '/dashboard/seller/products',
     meta: { productId: String(product._id) },
   });

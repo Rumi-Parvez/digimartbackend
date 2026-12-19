@@ -1,7 +1,7 @@
 {
   "name": "digimartbackend",
   "version": "1.0.0",
-  "description": "PixelMart — Digital Product Marketplace REST API (Express + MongoDB)",
+  "description": "Digimart — Digital Product Marketplace REST API (Express + MongoDB)",
   "main": "src/server.js",
   "type": "module",
   "scripts": {
@@ -12,7 +12,7 @@
     "seed:demo": "node src/scripts/seed-demo.js"
   },
   "keywords": [
-    "pixelmart",
+    "Digimart",
     "marketplace",
     "digital-products",
     "express",

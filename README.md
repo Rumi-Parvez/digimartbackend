@@ -1,6 +1,8 @@
-# PixelMart API (`digimartbackend`)
+# # Digimart API (`digimartbackend`)
+ API (`digimartbackend`)
 
-Backend REST API for **PixelMart** — a multi-vendor digital product marketplace where creators sell
+Backend REST API for **# Digimart API (`digimartbackend`)
+** — a multi-vendor digital product marketplace where creators sell
 templates, UI kits, source code, graphics, e-books and other digital assets.
 
 - **Stack:** Node.js (ESM) · Express 5 · MongoDB native driver · Socket.IO · Zod · Pino · Multer
@@ -64,6 +66,25 @@ Validated at boot with Zod — the process exits if required values are missing.
 | `RATE_LIMIT_MAX` | no | `300` | Global API requests / 15 min / IP (skipped in test) |
 | `RATE_LIMIT_WRITE_MAX` | no | `60` | Mutating requests / 15 min / IP (skipped in test) |
 | `DOWNLOAD_URL_TTL_SECONDS` | no | `300` | Signed download URL lifetime (30–900s) |
+
+## Deploying on Vercel
+
+Vercel detects the default Express app exported by `src/app.js`; no custom build command or `vercel.json`
+is needed. API requests connect to MongoDB on demand, while the existing `npm run dev` and `npm start`
+commands continue to run the standalone server locally.
+
+Configure the environment variables in the Vercel project for each deployment environment. At minimum,
+set `MONGODB_CLIENT_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `CORS_ORIGINS`, and `API_PUBLIC_URL`.
+Use the frontend origin for `BETTER_AUTH_URL` and `CORS_ORIGINS`, and the deployed backend origin for
+`API_PUBLIC_URL`. Set `FRONTEND_URL` to the frontend origin and configure the Stripe keys and webhook
+signing secret if Stripe payments are enabled.
+
+Vercel's filesystem is temporary, so local file storage is not durable. Configure S3-compatible storage
+for digital product files (`STORAGE_DRIVER=s3` and the `S3_*` variables), and set `IMGBB_API_KEY` for
+public images; otherwise those uploads use temporary local storage. Vercel Functions also impose a
+request-body size limit, so large product uploads may exceed the platform limit even when
+`MAX_DIGITAL_FILE_MB` is higher. The existing Socket.IO server is started only by `src/server.js`;
+Vercel Functions do not provide the persistent server needed for Socket.IO connections.
 
 ## Scripts
 

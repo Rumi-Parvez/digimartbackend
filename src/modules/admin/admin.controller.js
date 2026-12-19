@@ -1,5 +1,7 @@
 import { ObjectId } from 'mongodb';
+
 import { col } from '../../config/db.js';
+
 import {
   COLLECTIONS,
   NOTIFICATION_TYPES,
@@ -187,7 +189,7 @@ export const adminSetBlocked = asyncHandler(async (req, res) => {
     title: blocked ? 'Account blocked' : 'Account unblocked',
     message: blocked
       ? 'Your account has been blocked by an administrator. You cannot use platform features until it is restored.'
-      : 'Your account has been restored. You can use PixelMart again.',
+      : 'Your account has been restored. You can use Digimart again.',
     link: '/profile',
     meta: { blocked },
   });

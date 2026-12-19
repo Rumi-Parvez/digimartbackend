@@ -1,15 +1,17 @@
+import cookieParser from 'cookie-parser';
+import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
-import cors from 'cors';
-import cookieParser from 'cookie-parser';
 import { pinoHttp } from 'pino-http';
+
+import { connectDb } from './config/db.js';
 import { env } from './config/env.js';
-import { logger } from './utils/logger.js';
-import { ApiError } from './utils/ApiError.js';
-import { globalLimiter, writeLimiter } from './middleware/rateLimit.js';
 import { errorHandler, notFound } from './middleware/errorHandler.js';
-import { UPLOADS_DIR } from './utils/storage.js';
+import { globalLimiter, writeLimiter } from './middleware/rateLimit.js';
 import { apiRouter } from './routes.js';
+import { ApiError } from './utils/ApiError.js';
+import { logger } from './utils/logger.js';
+import { UPLOADS_DIR } from './utils/storage.js';
 
 export function createApp() {
   const app = express();
@@ -59,10 +61,10 @@ export function createApp() {
   app.get('/health', (req, res) => {
     res.json({
       success: true,
-      message: 'PixelMart API is healthy',
+      message: 'Digimart API is healthy',
       data: {
         status: 'ok',
-        service: 'pixelmart-api',
+        service: 'digimart-api',
         environment: env.NODE_ENV,
         storage: env.STORAGE_DRIVER,
         uptime: Math.round(process.uptime()),
@@ -83,6 +85,10 @@ export function createApp() {
   );
 
   app.use('/api', globalLimiter, writeLimiter);
+  app.use('/api', async (_req, _res, next) => {
+    await connectDb();
+    next();
+  });
   app.use('/api/v1', apiRouter);
 
   app.use(notFound);
@@ -90,3 +96,6 @@ export function createApp() {
 
   return app;
 }
+
+const app = createApp();
+export default app;

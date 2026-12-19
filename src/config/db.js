@@ -5,6 +5,7 @@ import { logger } from '../utils/logger.js';
 
 let client = null;
 let db = null;
+let connectPromise = null;
 
 const INDEXES = [
   // 1. Users (Better Auth `user` collection + app fields)
@@ -85,13 +86,32 @@ async function backfillUserIds(database) {
 
 export async function connectDb({ uri = env.MONGO_URI, dbName = env.DB_NAME } = {}) {
   if (db) return db;
-  client = new MongoClient(uri, { serverSelectionTimeoutMS: 15000 });
-  await client.connect();
-  db = client.db(dbName);
-  await createIndexes(db);
-  await backfillUserIds(db);
-  logger.info({ db: dbName }, 'MongoDB connected and indexes ensured');
-  return db;
+  if (connectPromise) return connectPromise;
+
+  const pendingClient = new MongoClient(uri, { serverSelectionTimeoutMS: 15000 });
+  connectPromise = (async () => {
+    try {
+      await pendingClient.connect();
+      const database = pendingClient.db(dbName);
+      await createIndexes(database);
+      await backfillUserIds(database);
+      client = pendingClient;
+      db = database;
+      logger.info({ db: dbName }, 'MongoDB connected and indexes ensured');
+      return database;
+    } catch (err) {
+      try {
+        await pendingClient.close();
+      } catch (closeError) {
+        logger.warn({ err: closeError.message }, 'Failed to close MongoDB client after connection error');
+      }
+      throw err;
+    } finally {
+      connectPromise = null;
+    }
+  })();
+
+  return connectPromise;
 }
 
 export function getDb() {

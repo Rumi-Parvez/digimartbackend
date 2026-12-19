@@ -1,7 +1,7 @@
-import { col } from '../config/db.js';
 import { COLLECTIONS, ROLES } from '../config/constants.js';
-import { logger } from './logger.js';
+import { col } from '../config/db.js';
 import { emitToAdmins, emitToUser } from '../sockets/index.js';
+import { logger } from './logger.js';
 
 function serialize(doc, id) {
   return {
@@ -27,7 +27,7 @@ export async function notifyUser(user, payload) {
       userId: user.id,
       audience: payload.audience || user.role || ROLES.BUYER,
       type: payload.type || 'system',
-      title: payload.title || 'PixelMart',
+      title: payload.title || 'Digimart',
       message: payload.message || '',
       link: payload.link || null,
       meta: payload.meta || {},

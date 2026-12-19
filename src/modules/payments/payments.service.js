@@ -111,7 +111,7 @@ export async function createCheckoutSession({ user, orderId }) {
 
   const sessionParams = {
     mode: 'payment',
-    // PixelMart handles its own pricing/fulfilment; opt out of Stripe Managed Payments
+    // Digimart handles its own pricing/fulfilment; opt out of Stripe Managed Payments
     // (which otherwise requires per-product tax codes before a session can be created).
     managed_payments: { enabled: false },
     line_items: paidItems.map((item) => {
@@ -138,7 +138,7 @@ export async function createCheckoutSession({ user, orderId }) {
       buyerId: order.buyerId,
     },
     payment_intent_data: {
-      description: `PixelMart order ${order.orderId}`,
+      description: `Digimart order ${order.orderId}`,
       metadata: {
         orderId: order.orderId,
         buyerId: order.buyerId,

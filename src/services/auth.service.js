@@ -1,6 +1,7 @@
 import { ObjectId } from 'mongodb';
-import { col } from '../config/db.js';
+
 import { COLLECTIONS, ROLE_VALUES, ROLES } from '../config/constants.js';
+import { col } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 
 /**
@@ -27,7 +28,7 @@ function resolveUserId(user) {
   return user.id || (user._id ? String(user._id) : undefined);
 }
 
-/** Ensures existing Better Auth users get safe PixelMart defaults without ever elevating privileges. */
+/** Ensures existing Better Auth users get safe Digimart defaults without ever elevating privileges. */
 export async function ensureUserDefaults(user) {
   if (!user) return user;
   const updates = {};
@@ -43,7 +44,7 @@ export async function ensureUserDefaults(user) {
 }
 
 /**
- * Resolve a Better Auth session token into a verified PixelMart user.
+ * Resolve a Better Auth session token into a verified Digimart user.
  * The role is always read from the database user document — never from the client.
  */
 export async function getUserBySessionToken(token) {
