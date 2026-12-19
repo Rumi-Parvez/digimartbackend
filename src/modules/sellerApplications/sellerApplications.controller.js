@@ -87,7 +87,7 @@ export const applyAsSeller = asyncHandler(async (req, res) => {
     type: NOTIFICATION_TYPES.SELLER_APPLICATION_SUBMITTED,
     title: 'New seller application',
     message: `${user.name} (${user.email}) applied to open "${storeName}".`,
-    link: '/dashboard/admin/sellers',
+    link: '/dashboard/admin/seller-applications',
     meta: { applicationId: String(app._id), userId: user.id },
   });
   await logActivity({
@@ -223,7 +223,7 @@ export const adminReviewApplication = asyncHandler(async (req, res) => {
     type: NOTIFICATION_TYPES.SELLER_APPLICATION_REJECTED,
     title: 'Seller application rejected',
     message: `Your seller application for "${app.storeName}" was rejected. Reason: ${reason}`,
-    link: '/become-seller',
+    link: '/dashboard/buyer/apply-seller',
     meta: { applicationId: String(app._id), reason },
   });
   await logActivity({
