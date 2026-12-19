@@ -1,6 +1,13 @@
 import { ObjectId } from 'mongodb';
 import { col } from '../../config/db.js';
-import { COLLECTIONS, NOTIFICATION_TYPES, ORDER_STATUS, PAYMENT_STATUS, PRODUCT_STATUS } from '../../config/constants.js';
+import {
+  COLLECTIONS,
+  NOTIFICATION_TYPES,
+  ORDER_STATUS,
+  PAYMENT_GATEWAY,
+  PAYMENT_STATUS,
+  PRODUCT_STATUS,
+} from '../../config/constants.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { effectivePrice, round2 } from '../../utils/money.js';
 import { generateOrderId } from '../../utils/slug.js';
@@ -56,6 +63,9 @@ export function buyerOrderView(order) {
       amount: order.payment?.amount ?? order.totalAmount,
       paidAt: order.payment?.paidAt || null,
       validatedAt: order.payment?.validatedAt || null,
+      failureReason: order.payment?.failureReason || null,
+      cancelReason: order.payment?.cancelReason || null,
+      cancelledAt: order.payment?.cancelledAt || null,
     },
     downloads: downloadsView(order),
     createdAt: order.createdAt,
@@ -87,6 +97,8 @@ export function paymentView(order) {
     status: order.payment?.status || PAYMENT_STATUS.UNPAID,
     paidAt: order.payment?.paidAt || null,
     validatedAt: order.payment?.validatedAt || null,
+    failureReason: order.payment?.failureReason || null,
+    cancelReason: order.payment?.cancelReason || null,
     orderStatus: order.status,
     validationDetails: order.payment?.gatewayMeta || {},
     createdAt: order.createdAt,
@@ -195,6 +207,10 @@ export async function createPendingOrder({ user, auth, items, fromCart }) {
       amount: totalAmount,
       paidAt: null,
       validatedAt: null,
+      failureReason: null,
+      cancelReason: null,
+      cancelledAt: null,
+      checkoutSessionId: null,
       gatewayMeta: {},
     },
     downloads: [],
@@ -218,6 +234,18 @@ export async function createPendingOrder({ user, auth, items, fromCart }) {
     { id: user.id },
     { $pull: { cart: { productId: { $in: productIds } } }, $set: { updatedAt: now } },
   );
+
+  // Free products skip the payment gateway entirely: settle immediately as a verified $0 order.
+  if (totalAmount <= 0) {
+    const settled = await settleOrderAsPaid(orderId, {
+      gateway: PAYMENT_GATEWAY.FREE,
+      transactionId: `FREE-${orderId}`,
+      amount: 0,
+      paidAt: now,
+      gatewayMeta: { type: 'free_claim', verifiedBy: 'system' },
+    });
+    return settled.order;
+  }
 
   await notifyUserById(user.id, {
     audience: 'buyer',
@@ -254,8 +282,8 @@ export async function createPendingOrder({ user, auth, items, fromCart }) {
 
 /**
  * INTERNAL: settle an order as paid. This is the only function that increments product
- * `totalSales`; it must only be called from a verified payment gateway callback (Phase 08)
- * and is intentionally NOT exposed through any HTTP route.
+ * `totalSales`; it must only be called from a verified payment gateway callback
+ * (Stripe session verification / signed webhook) or the internal free-order flow.
  * Idempotent: calling it twice for the same order never double-counts sales.
  */
 export async function settleOrderAsPaid(orderId, payment = {}) {
@@ -268,9 +296,22 @@ export async function settleOrderAsPaid(orderId, payment = {}) {
   if (existing.status === ORDER_STATUS.CANCELLED) {
     throw ApiError.conflict('A cancelled order cannot be marked as paid.', 'ORDER_CANCELLED');
   }
+  if (existing.status === ORDER_STATUS.REFUNDED || existing.payment?.status === 'refunded') {
+    throw ApiError.conflict('A refunded order cannot be marked as paid.', 'ORDER_REFUNDED');
+  }
 
   const now = new Date();
-  const paidAt = payment.paidAt ? new Date(payment.paidAt) : now;
+  const rawPaidAt = payment.paidAt ? new Date(payment.paidAt) : now;
+  const paidAt = Number.isNaN(rawPaidAt.getTime()) ? now : rawPaidAt;
+  const gateway = payment.gateway || 'unknown';
+  const amountPaid = payment.amount !== undefined ? round2(payment.amount) : round2(existing.totalAmount);
+  const gatewayMeta =
+    payment.gatewayMeta && typeof payment.gatewayMeta === 'object' && !Array.isArray(payment.gatewayMeta)
+      ? payment.gatewayMeta
+      : {};
+  const transactionId = payment.transactionId || null;
+  const checkoutSessionId = gatewayMeta.stripeSessionId || existing.payment?.checkoutSessionId || null;
+
   const updated = await orders.findOneAndUpdate(
     { _id: existing._id, 'payment.status': { $ne: PAYMENT_STATUS.PAID } },
     {
@@ -278,12 +319,16 @@ export async function settleOrderAsPaid(orderId, payment = {}) {
         status: ORDER_STATUS.PAID,
         payment: {
           status: PAYMENT_STATUS.PAID,
-          gateway: payment.gateway || 'unverified-test',
-          transactionId: payment.transactionId || null,
-          amount: payment.amount !== undefined ? round2(payment.amount) : existing.totalAmount,
+          gateway,
+          transactionId,
+          amount: amountPaid,
           paidAt,
           validatedAt: now,
-          gatewayMeta: payment.gatewayMeta || {},
+          failureReason: null,
+          cancelReason: null,
+          cancelledAt: null,
+          checkoutSessionId,
+          gatewayMeta,
         },
         updatedAt: now,
       },
@@ -305,33 +350,54 @@ export async function settleOrderAsPaid(orderId, payment = {}) {
     );
   }
 
+  const isFree = gateway === PAYMENT_GATEWAY.FREE;
+  const currency = updated.currency || CURRENCY;
+  const paidAtIso = paidAt.toISOString();
+  const buyerMeta = {
+    orderId: updated.orderId,
+    amount: amountPaid,
+    currency,
+    gateway,
+    transactionId,
+    paidAt: paidAtIso,
+    status: 'paid',
+  };
+
   await notifyUserById(updated.buyerId, {
     audience: 'buyer',
     type: NOTIFICATION_TYPES.ORDER_PAID,
-    title: 'Payment confirmed',
-    message: `Payment for order ${updated.orderId} was verified. Your downloads are now available.`,
-    link: '/dashboard/buyer/purchases',
-    meta: { orderId: updated.orderId, transactionId: updated.payment.transactionId },
+    title: isFree ? 'Free product unlocked' : 'Payment successful',
+    message: isFree
+      ? `Order ${updated.orderId} is confirmed. Your free download${updated.items.length > 1 ? 's are' : ' is'} ready in My Downloads.`
+      : `Payment of ${amountPaid.toFixed(2)} ${currency} for order ${updated.orderId} was verified via ${gateway}. Transaction: ${transactionId || 'n/a'}. Your downloads are now available.`,
+    link: '/dashboard/buyer/downloads',
+    meta: buyerMeta,
   });
-  const sellerIds = [...new Set(updated.items.map((i) => i.sellerId))];
+
+  const sellerIds = [...new Set(updated.items.map((i) => i.sellerId).filter(Boolean))];
   for (const sellerId of sellerIds) {
     await notifyUserById(sellerId, {
       audience: 'seller',
       type: NOTIFICATION_TYPES.ORDER_PAID,
-      title: 'Sale confirmed',
-      message: `Order ${updated.orderId} has been paid. Your earnings have been updated.`,
+      title: isFree ? 'Free product claimed' : 'Sale confirmed',
+      message: isFree
+        ? `Order ${updated.orderId} includes your free product(s) and was claimed by a buyer.`
+        : `Order ${updated.orderId} has been paid (${amountPaid.toFixed(2)} ${currency}). Your earnings have been updated.`,
       link: '/dashboard/seller/sales',
-      meta: { orderId: updated.orderId },
+      meta: { orderId: updated.orderId, amount: amountPaid, currency, gateway, transactionId },
     });
   }
+
   await logActivity({
     actor: { userId: null, role: 'system', name: 'Payment verification' },
     action: 'order.paid',
     targetType: 'order',
     targetId: updated.orderId,
-    title: 'Order paid',
-    message: `Order ${updated.orderId} was verified as paid (${updated.payment.transactionId || 'no transaction id'}).`,
-    meta: { orderId: updated.orderId, gateway: updated.payment.gateway, amount: updated.payment.amount },
+    title: isFree ? 'Free order completed' : 'Order paid',
+    message: isFree
+      ? `Free order ${updated.orderId} was claimed (${updated.items.length} item(s)).`
+      : `Order ${updated.orderId} was verified as paid via ${gateway} (${amountPaid.toFixed(2)} ${currency}, transaction ${transactionId || 'n/a'}).`,
+    meta: buyerMeta,
   });
 
   return { order: updated, alreadyPaid: false };

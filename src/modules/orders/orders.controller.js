@@ -70,10 +70,27 @@ export const cancelOrder = asyncHandler(async (req, res) => {
     throw ApiError.conflict('Only unpaid pending orders can be cancelled.', 'ORDER_NOT_CANCELLABLE');
   }
   const now = new Date();
+  const cancelReason = 'Order cancelled by buyer before payment.';
   await orders.updateOne(
     { _id: order._id },
-    { $set: { status: ORDER_STATUS.CANCELLED, 'payment.status': PAYMENT_STATUS.CANCELLED, updatedAt: now } },
+    {
+      $set: {
+        status: ORDER_STATUS.CANCELLED,
+        'payment.status': PAYMENT_STATUS.CANCELLED,
+        'payment.cancelReason': cancelReason,
+        'payment.cancelledAt': now,
+        updatedAt: now,
+      },
+    },
   );
+  await notifyUserById(req.auth.userId, {
+    audience: 'buyer',
+    type: NOTIFICATION_TYPES.ORDER_CANCELLED,
+    title: 'Order cancelled',
+    message: `Order ${order.orderId} (${Number(order.totalAmount).toFixed(2)} ${order.currency || 'USD'}) was cancelled. No charge was made.`,
+    link: '/dashboard/buyer/purchases',
+    meta: { orderId: order.orderId, amount: order.totalAmount, currency: order.currency || 'USD', status: 'cancelled', reason: cancelReason },
+  });
   const sellerIds = [...new Set(order.items.map((i) => i.sellerId))];
   for (const sellerId of sellerIds) {
     await notifyUserById(sellerId, {
