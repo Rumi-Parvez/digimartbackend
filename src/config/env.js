@@ -32,6 +32,10 @@ const schema = z.object({
   RATE_LIMIT_MAX: z.coerce.number().int().min(10).default(300),
   RATE_LIMIT_WRITE_MAX: z.coerce.number().int().min(5).default(60),
   DOWNLOAD_URL_TTL_SECONDS: z.coerce.number().int().min(30).max(900).default(300),
+  STRIPE_SECRET_KEY: z.string().trim().optional().default(''),
+  STRIPE_PUBLISHABLE_KEY: z.string().trim().optional().default(''),
+  STRIPE_WEBHOOK_SECRET: z.string().trim().optional().default(''),
+  FRONTEND_URL: z.string().url().optional(),
 });
 
 const parsed = schema.safeParse(process.env);
@@ -80,4 +84,9 @@ export const env = Object.freeze({
   RATE_LIMIT_MAX: raw.RATE_LIMIT_MAX,
   RATE_LIMIT_WRITE_MAX: raw.RATE_LIMIT_WRITE_MAX,
   DOWNLOAD_URL_TTL_SECONDS: raw.DOWNLOAD_URL_TTL_SECONDS,
+  STRIPE_SECRET_KEY: raw.STRIPE_SECRET_KEY,
+  STRIPE_PUBLISHABLE_KEY: raw.STRIPE_PUBLISHABLE_KEY,
+  STRIPE_WEBHOOK_SECRET: raw.STRIPE_WEBHOOK_SECRET,
+  STRIPE_ENABLED: Boolean(raw.STRIPE_SECRET_KEY),
+  FRONTEND_URL: (raw.FRONTEND_URL || raw.BETTER_AUTH_URL).replace(/\/$/, ''),
 });

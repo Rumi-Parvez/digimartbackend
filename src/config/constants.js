@@ -36,6 +36,11 @@ export const PAYMENT_STATUS_VALUES = Object.freeze(Object.values(PAYMENT_STATUS)
 export const COMMISSION_RATE = 0.1;
 export const SELLER_SHARE_RATE = 0.9;
 
+export const PAYMENT_GATEWAY = Object.freeze({
+  STRIPE: 'stripe',
+  FREE: 'free',
+});
+
 export const COLLECTIONS = Object.freeze({
   USER: 'user',
   SESSION: 'session',
@@ -95,6 +100,8 @@ export const NOTIFICATION_TYPES = Object.freeze({
   ORDER_CREATED: 'order.created',
   ORDER_CANCELLED: 'order.cancelled',
   ORDER_PAID: 'order.paid',
+  PAYMENT_FAILED: 'payment.failed',
+  PAYMENT_CANCELLED: 'payment.cancelled',
   DOWNLOAD_ACCESSED: 'download.accessed',
   PRODUCT_SUBMITTED: 'product.submitted',
   PRODUCT_APPROVED: 'product.approved',

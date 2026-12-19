@@ -35,6 +35,7 @@ const INDEXES = [
   [COLLECTIONS.ORDER, { status: 1, createdAt: -1 }, { name: 'status_createdAt' }],
   [COLLECTIONS.ORDER, { 'payment.status': 1, 'payment.paidAt': -1 }, { name: 'payment_status_paidAt' }],
   [COLLECTIONS.ORDER, { 'payment.transactionId': 1 }, { name: 'payment_transactionId' }],
+  [COLLECTIONS.ORDER, { 'payment.checkoutSessionId': 1 }, { name: 'payment_checkoutSessionId', sparse: true }],
   [COLLECTIONS.ORDER, { 'items.sellerId': 1 }, { name: 'items_sellerId' }],
   [COLLECTIONS.ORDER, { 'items.productId': 1, buyerId: 1 }, { name: 'items_productId_buyerId' }],
 
@@ -51,6 +52,18 @@ const INDEXES = [
   // 6. Notifications (+ admin activity log entries)
   [COLLECTIONS.NOTIFICATION, { userId: 1, read: 1, createdAt: -1 }, { name: 'userId_read_createdAt' }],
   [COLLECTIONS.NOTIFICATION, { audience: 1, type: 1, createdAt: -1 }, { name: 'audience_type_createdAt' }],
+
+  // 7. Blog articles (stored inside notification collection, type: 'blog_post')
+  [
+    COLLECTIONS.NOTIFICATION,
+    { 'meta.slug': 1 },
+    { unique: true, partialFilterExpression: { type: 'blog_post' }, name: 'blog_slug_unique' },
+  ],
+  [
+    COLLECTIONS.NOTIFICATION,
+    { type: 1, 'meta.status': 1, createdAt: -1 },
+    { name: 'blog_type_status_createdAt' },
+  ],
 ];
 
 export async function createIndexes(database) {
