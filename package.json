@@ -26,6 +26,7 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1192.0",
     "@aws-sdk/s3-request-presigner": "^3.1192.0",
+    "@supabase/server": "^1.10.0",
     "better-auth": "^1.7.30",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",

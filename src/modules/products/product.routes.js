@@ -23,6 +23,7 @@ import {
 import {
   adminListQuerySchema,
   createProductBodySchema,
+  featuredCreatorsQuerySchema,
   featuredQuerySchema,
   listLimitQuerySchema,
   productIdParams,
@@ -46,7 +47,7 @@ publicProductsRouter.get('/', validate({ query: publicListQuerySchema }), listPu
 publicProductsRouter.get('/featured', validate({ query: featuredQuerySchema }), featured);
 publicProductsRouter.get('/trending', validate({ query: listLimitQuerySchema }), trending);
 publicProductsRouter.get('/recent', validate({ query: listLimitQuerySchema }), recent);
-publicProductsRouter.get('/featured-creators', validate({ query: featuredQuerySchema }), featuredCreators);
+publicProductsRouter.get('/featured-creators', validate({ query: featuredCreatorsQuerySchema }), featuredCreators);
 publicProductsRouter.get('/filters/meta', filterMeta);
 publicProductsRouter.get(
   '/:slug/access',

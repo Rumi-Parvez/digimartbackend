@@ -67,7 +67,7 @@ export function adminProductView(p) {
 /** Minimal creator card for home page. */
 export function creatorCard(u, stats = {}) {
   return {
-    id: u.id,
+    id: u.id || String(u._id),
     name: u.name,
     image: u.image || null,
     storeName: u.storeName || null,

@@ -110,6 +110,8 @@ test('products: seller submission, admin moderation and public catalog lifecycle
   assert.equal(publicList.body.meta.total, 1);
   assert.equal(publicList.body.data[0].id, product.id);
   assert.ok(!JSON.stringify(publicList.body).includes('digitalFile'));
+  assert.equal((await request(app).get('/api/v1/products?search=Maya%20Seller')).body.meta.total, 1);
+  assert.equal((await request(app).get('/api/v1/products?search=Maya%20Designs')).body.meta.total, 1);
   const detail = await request(app).get(`/api/v1/products/${product.slug}`);
   assert.equal(detail.status, 200);
   assert.equal(detail.body.data.fullDescription.length > 20, true);
@@ -125,6 +127,20 @@ test('products: seller submission, admin moderation and public catalog lifecycle
   assert.equal(creators.body.data.length, 1);
   assert.equal(creators.body.data[0].id, seller.user.id);
   assert.equal(creators.body.data[0].productsCount, 1);
+  assert.equal((await request(app).get('/api/v1/products/featured-creators?search=Maya%20Seller')).body.data.length, 1);
+  assert.equal((await request(app).get('/api/v1/products/featured-creators?search=Maya%20Designs')).body.data.length, 1);
+
+  const sellerDocument = await db.collection('user').findOne({ id: seller.user.id });
+  await db.collection('product').updateOne(
+    { slug: product.slug },
+    { $set: { sellerId: sellerDocument._id }, $unset: { sellerName: '' } },
+  );
+  assert.equal((await request(app).get('/api/v1/products?search=Maya%20Seller')).body.meta.total, 1);
+  assert.equal((await request(app).get('/api/v1/products?search=Maya%20Designs')).body.meta.total, 1);
+  assert.equal(
+    (await request(app).get('/api/v1/products/featured-creators?search=Maya%20Designs')).body.data[0].id,
+    seller.user.id,
+  );
   const meta = await request(app).get('/api/v1/products/filters/meta');
   assert.equal(meta.status, 200);
   assert.deepEqual(meta.body.data.priceRange, { min: 39, max: 39 });

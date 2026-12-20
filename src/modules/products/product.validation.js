@@ -96,6 +96,10 @@ export const featuredQuerySchema = z.object({
   limit: optional(limitSchema(12, 6)),
 });
 
+export const featuredCreatorsQuerySchema = featuredQuerySchema.extend({
+  search: optional(z.string().trim().min(1).max(120)),
+});
+
 export const listLimitQuerySchema = z.object({
   limit: optional(limitSchema(24, 8)),
 });

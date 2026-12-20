@@ -166,7 +166,7 @@ test('profile, public seller, home, categories and notifications', async () => {
   assert.equal(hd.stats.approvedProducts, 2);
   assert.equal(hd.stats.sellers, 1);
   assert.equal(hd.stats.buyers, 2);
-  assert.equal(hd.stats.assetTypes, 12);
+  assert.equal(hd.stats.assetTypes, 2);
   assert.ok(!JSON.stringify(home.body).includes('storageKey'));
 
   // ---------------- Notifications ----------------

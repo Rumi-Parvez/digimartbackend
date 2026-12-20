@@ -35,6 +35,7 @@ publicRouter.get(
       approvedProductsCount,
       sellersCount,
       buyersCount,
+      assetTypesRows,
     ] = await Promise.all([
       listFeatured(6),
       listTrending(8),
@@ -55,6 +56,13 @@ publicRouter.get(
       col(COLLECTIONS.PRODUCT).countDocuments({ status: PRODUCT_STATUS.APPROVED }),
       users.countDocuments({ role: ROLES.SELLER, blocked: { $ne: true } }),
       users.countDocuments({ role: ROLES.BUYER }),
+      col(COLLECTIONS.PRODUCT)
+        .aggregate([
+          { $match: { status: PRODUCT_STATUS.APPROVED } },
+          { $group: { _id: '$category' } },
+          { $count: 'total' },
+        ])
+        .toArray(),
     ]);
 
     const reviewStats = reviewStatsRows[0] || { totalReviews: 0, averageRating: 0 };
@@ -71,7 +79,7 @@ publicRouter.get(
           approvedProducts: approvedProductsCount,
           sellers: sellersCount,
           buyers: buyersCount,
-          assetTypes: CATEGORIES.length,
+          assetTypes: assetTypesRows[0]?.total || 0,
           totalReviews: reviewStats.totalReviews,
           averageRating: reviewStats.averageRating
             ? Math.round(reviewStats.averageRating * 10) / 10

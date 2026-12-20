@@ -102,7 +102,10 @@ export const recent = asyncHandler(async (req, res) => {
 
 export const featuredCreators = asyncHandler(async (req, res) => {
   const limit = req.valid.query.limit || 4;
-  const items = await listFeaturedCreators(Math.min(limit, 12));
+  const items = await listFeaturedCreators(
+    Math.min(limit, 12),
+    req.valid.query.search || '',
+  );
   return ok(res, items, { message: 'Featured creators fetched' });
 });
 

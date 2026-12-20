@@ -17,6 +17,12 @@ export function publicSort(sort, fallback = 'newest') {
   return SORTS[sort] || SORTS[fallback];
 }
 
+function creatorIdValues(users) {
+  return users.flatMap((user) =>
+    [user.id, user._id, user._id ? String(user._id) : null].filter(Boolean),
+  );
+}
+
 /** Builds the MongoDB filter for public product discovery. Only approved products are ever returned. */
 export function buildPublicFilter(q = {}) {
   const filter = { status: PRODUCT_STATUS.APPROVED };
@@ -37,7 +43,33 @@ export function buildPublicFilter(q = {}) {
 
 export async function listPublicProducts(q = {}) {
   const { page, limit, skip } = paging(q, 12);
+  const creatorIds = q.search
+    ? (
+        await col(COLLECTIONS.USER)
+          .find(
+            {
+              role: ROLES.SELLER,
+              blocked: { $ne: true },
+              $or: [
+                { name: searchRegex(q.search) },
+                { storeName: searchRegex(q.search) },
+                { 'sellerProfile.storeName': searchRegex(q.search) },
+              ],
+            },
+            { projection: { _id: 1, id: 1 } },
+          )
+          .toArray()
+      ).flatMap((creator) =>
+        [creator.id, creator._id, creator._id ? String(creator._id) : null].filter(Boolean),
+      )
+    : [];
   const filter = buildPublicFilter(q);
+  if (q.search) {
+    filter.$or.push(
+      { sellerName: searchRegex(q.search) },
+      ...(creatorIds.length ? [{ sellerId: { $in: creatorIds } }] : []),
+    );
+  }
   const products = col(COLLECTIONS.PRODUCT);
   const [items, total] = await Promise.all([
     products.find(filter).sort(publicSort(q.sort)).skip(skip).limit(limit).toArray(),
@@ -70,10 +102,32 @@ export async function listRecent(limit = 8) {
     .toArray();
 }
 
-export async function listFeaturedCreators(limit = 4) {
+export async function listFeaturedCreators(limit = 4, search = '') {
+  const matchingUsers = search
+    ? await col(COLLECTIONS.USER)
+        .find(
+          {
+            role: ROLES.SELLER,
+            blocked: { $ne: true },
+            $or: [
+              { name: searchRegex(search) },
+              { storeName: searchRegex(search) },
+              { 'sellerProfile.storeName': searchRegex(search) },
+            ],
+          },
+          { projection: { _id: 1, id: 1, name: 1, image: 1, storeName: 1, bio: 1 } },
+        )
+        .toArray()
+    : null;
+  if (matchingUsers && matchingUsers.length === 0) return [];
+
+  const match = { status: PRODUCT_STATUS.APPROVED };
+  if (matchingUsers) {
+    match.sellerId = { $in: creatorIdValues(matchingUsers) };
+  }
   const rows = await col(COLLECTIONS.PRODUCT)
     .aggregate([
-      { $match: { status: PRODUCT_STATUS.APPROVED } },
+      { $match: match },
       {
         $group: {
           _id: '$sellerId',
@@ -89,17 +143,29 @@ export async function listFeaturedCreators(limit = 4) {
     .toArray();
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r._id);
-  const users = await col(COLLECTIONS.USER)
+  const users = matchingUsers || await col(COLLECTIONS.USER)
     .find(
-      { id: { $in: ids }, role: ROLES.SELLER, blocked: { $ne: true } },
-      { projection: { _id: 0, id: 1, name: 1, image: 1, storeName: 1, bio: 1 } },
+      {
+        role: ROLES.SELLER,
+        blocked: { $ne: true },
+        $or: [
+          { id: { $in: ids.map(String) } },
+          { _id: { $in: ids.filter((id) => id instanceof ObjectId) } },
+        ],
+      },
+      { projection: { _id: 1, id: 1, name: 1, image: 1, storeName: 1, bio: 1 } },
     )
     .toArray();
-  const userMap = new Map(users.map((u) => [u.id, u]));
+  const userMap = new Map(
+    users.flatMap((user) => [
+      [user.id, user],
+      ...(user._id ? [[String(user._id), user]] : []),
+    ]),
+  );
   return rows
-    .filter((r) => userMap.has(r._id))
+    .filter((r) => userMap.has(String(r._id)))
     .slice(0, limit)
-    .map((r) => creatorCard(userMap.get(r._id), r));
+    .map((r) => creatorCard(userMap.get(String(r._id)), r));
 }
 
 export async function getFilterMeta() {
