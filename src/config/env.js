@@ -147,9 +147,24 @@ const frontendUrl = (
   betterAuthUrl
 ).replace(/\/+$/, '');
 
+// Loopback origins are always reachable so a localhost frontend (including
+// through Next.js's same-origin `/api/v1` rewrite proxy) can call this API even
+// when the API itself is deployed. The backend keeps no browser-cookie auth
+// state on its own host, so this does not weaken the env-driven allowlist.
+const loopbackDevOrigins = [
+  'http://localhost',
+  'http://localhost:3000',
+  'http://localhost:*',
+  'http://127.0.0.1',
+  'http://127.0.0.1:3000',
+  'http://127.0.0.1:*',
+  'http://[::1]',
+  'http://[::1]:*',
+];
+
 const corsOrigins = [
   ...new Set(
-    [...configuredCors, betterAuthUrl, frontendUrl]
+    [...configuredCors, betterAuthUrl, frontendUrl, ...loopbackDevOrigins]
       .map(normalizeOrigin)
       .filter(Boolean),
   ),

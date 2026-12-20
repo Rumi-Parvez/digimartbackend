@@ -98,6 +98,18 @@ test('deployment: CORS preflight, JSON 404s and API version prefix behave on ser
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers['access-control-allow-origin'], 'http://localhost:3000');
 
+  const anyLocalPort = await request(boot.app)
+    .get('/api/v1/categories')
+    .set('Origin', 'http://localhost:4321');
+  assert.equal(anyLocalPort.status, 200);
+  assert.equal(anyLocalPort.headers['access-control-allow-origin'], 'http://localhost:4321');
+
+  const loopbackIp = await request(boot.app)
+    .get('/api/v1/categories')
+    .set('Origin', 'http://127.0.0.1:3001');
+  assert.equal(loopbackIp.status, 200);
+  assert.equal(loopbackIp.headers['access-control-allow-origin'], 'http://127.0.0.1:3001');
+
   const missing = await request(boot.app).get('/api/v1/not-a-real-route');
   assert.equal(missing.status, 404);
   assert.equal(missing.body.success, false);
