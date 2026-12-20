@@ -19,8 +19,7 @@ import { logger } from './utils/logger.js';
  * Keeping both modes in one file guarantees the deployment never accidentally starts a
  * listener (or waits for Socket.IO) during a cold start.
  */
-export { app };
-export default app;
+
 
 const thisFile = fileURLToPath(import.meta.url);
 const invokedFile = process.argv[1] ? path.resolve(process.argv[1]) : '';
@@ -116,3 +115,7 @@ if (isDirectRun) {
     process.exit(1);
   });
 }
+
+
+export { app };
+export default app;
