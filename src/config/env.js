@@ -1,52 +1,111 @@
 import 'dotenv/config';
 import { z } from 'zod';
 
+/**
+ * Environment configuration.
+ *
+ * Values are validated once at module load. Every string is trimmed (and surrounding
+ * quotes stripped) because deployment dashboards frequently store values with trailing
+ * whitespace or pasted quotes — which silently breaks MongoDB URIs and the Better Auth
+ * cookie HMAC. URLs accept bare hosts (`my-app.vercel.app`) and are normalised to
+ * `https://…`, so a missing scheme can no longer crash the whole Function at boot.
+ */
+
 const boolish = (def) =>
   z.preprocess((v) => {
-    if (v === undefined || v === '') return def;
+    if (v === undefined || v === null || v === '') return def;
     if (typeof v === 'boolean') return v;
-    return ['1', 'true', 'yes', 'on'].includes(String(v).toLowerCase());
+    return ['1', 'true', 'yes', 'on'].includes(String(v).trim().toLowerCase());
   }, z.boolean());
+
+/** Trim, then strip a matching pair of surrounding quotes. */
+function cleanString(value) {
+  if (typeof value !== 'string') return value;
+  let out = value.trim();
+  if (
+    (out.startsWith('"') && out.endsWith('"')) ||
+    (out.startsWith("'") && out.endsWith("'"))
+  ) {
+    out = out.slice(1, -1);
+  }
+  return out.trim();
+}
+
+const trimmed = (schema) => z.preprocess(cleanString, schema);
+
+/** Normalise a value into an http(s) URL. Bare hosts become https://<host>. */
+function normalizeHttpUrl(value) {
+  if (value === undefined || value === null) return undefined;
+  const raw = cleanString(String(value)).replace(/\/+$/, '');
+  if (!raw) return undefined;
+  if (/^https?:\/\//i.test(raw)) return raw;
+  return `https://${raw}`;
+}
+
+const httpUrl = (def) =>
+  z.preprocess((v) => normalizeHttpUrl(v) ?? def, z.string().url());
+
+const optionalHttpUrl = z.preprocess(
+  (v) => normalizeHttpUrl(v),
+  z.string().url().optional(),
+);
 
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(5000),
-  DATABASE_NAME: z.string().min(1).default('DigiMart_DB'),
-  MONGODB_CLIENT_URL: z.string().min(10, 'MONGODB_CLIENT_URL is required'),
-  BETTER_AUTH_SECRET: z.string().min(16, 'BETTER_AUTH_SECRET must be at least 16 characters'),
-  BETTER_AUTH_URL: z.string().url().default('http://localhost:3000'),
-  AUTH_COOKIE_PREFIX: z.string().min(1).default('better-auth'),
-  CORS_ORIGINS: z.string().default('http://localhost:3000'),
-  API_PUBLIC_URL: z.string().url().default('http://localhost:5000'),
+  DATABASE_NAME: trimmed(z.string().min(1).default('DigiMart_DB')),
+  MONGODB_CLIENT_URL: trimmed(z.string().min(10, 'MONGODB_CLIENT_URL is required')),
+
+  // Serverless-friendly connection pooling (each Function instance owns one client).
+  MONGODB_MAX_POOL_SIZE: z.coerce.number().int().min(1).max(100).default(10),
+  MONGODB_MIN_POOL_SIZE: z.coerce.number().int().min(0).max(100).default(0),
+  DB_CONNECT_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(8000),
+  DB_INDEX_SYNC: boolish(true),
+
+  BETTER_AUTH_SECRET: trimmed(z.string().min(16, 'BETTER_AUTH_SECRET must be at least 16 characters')),
+  BETTER_AUTH_URL: httpUrl('http://localhost:3000'),
+  AUTH_COOKIE_PREFIX: trimmed(z.string().min(1).default('better-auth')),
+  CORS_ORIGINS: trimmed(z.string().default('http://localhost:3000')),
+  API_PUBLIC_URL: optionalHttpUrl,
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'silent']).default('info'),
-  STORAGE_DRIVER: z.enum(['local', 's3']).optional(),
-  S3_ENDPOINT: z.string().optional(),
-  S3_REGION: z.string().optional(),
-  S3_BUCKET: z.string().optional(),
-  S3_ACCESS_KEY_ID: z.string().optional(),
-  S3_SECRET_ACCESS_KEY: z.string().optional(),
+  STORAGE_DRIVER: trimmed(z.enum(['local', 's3']).optional()),
+  S3_ENDPOINT: trimmed(z.string().optional()),
+  S3_REGION: trimmed(z.string().optional()),
+  S3_BUCKET: trimmed(z.string().optional()),
+  S3_ACCESS_KEY_ID: trimmed(z.string().optional()),
+  S3_SECRET_ACCESS_KEY: trimmed(z.string().optional()),
   S3_FORCE_PATH_STYLE: boolish(false),
-  IMGBB_API_KEY: z.string().optional(),
+  IMGBB_API_KEY: trimmed(z.string().optional()),
   MAX_DIGITAL_FILE_MB: z.coerce.number().min(1).max(1024).default(100),
   MAX_IMAGE_MB: z.coerce.number().min(1).max(25).default(5),
   RATE_LIMIT_MAX: z.coerce.number().int().min(10).default(300),
   RATE_LIMIT_WRITE_MAX: z.coerce.number().int().min(5).default(60),
   DOWNLOAD_URL_TTL_SECONDS: z.coerce.number().int().min(30).max(900).default(300),
-  STRIPE_SECRET_KEY: z.string().trim().optional().default(''),
-  STRIPE_PUBLISHABLE_KEY: z.string().trim().optional().default(''),
-  STRIPE_WEBHOOK_SECRET: z.string().trim().optional().default(''),
-  FRONTEND_URL: z.string().url().optional(),
+  STRIPE_SECRET_KEY: trimmed(z.string().optional().default('')),
+  STRIPE_PUBLISHABLE_KEY: trimmed(z.string().optional().default('')),
+  STRIPE_WEBHOOK_SECRET: trimmed(z.string().optional().default('')),
+  FRONTEND_URL: optionalHttpUrl,
+
+  // Injected automatically by the Vercel platform.
+  VERCEL: trimmed(z.string().optional()),
+  VERCEL_URL: trimmed(z.string().optional()),
+  VERCEL_PROJECT_PRODUCTION_URL: trimmed(z.string().optional()),
+  VERCEL_ENV: trimmed(z.string().optional()),
 });
 
 const parsed = schema.safeParse(process.env);
 
 if (!parsed.success) {
   const issues = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
-  throw new Error(`Invalid environment configuration -> ${issues}`);
+  throw new Error(
+    `Invalid environment configuration -> ${issues}. ` +
+      'Set these variables in the deployment dashboard (Vercel: Project > Settings > Environment Variables).',
+  );
 }
 
 const raw = parsed.data;
 const isTest = raw.NODE_ENV === 'test';
+const isVercel = Boolean(process.env.VERCEL) || Boolean(raw.VERCEL);
 const s3Configured = Boolean(
   raw.STORAGE_DRIVER === 's3' &&
     raw.S3_ENDPOINT &&
@@ -55,18 +114,74 @@ const s3Configured = Boolean(
     raw.S3_SECRET_ACCESS_KEY,
 );
 
+/** Stable deployment origin provided by Vercel (no scheme), e.g. `my-api.vercel.app`. */
+const vercelOrigin = (() => {
+  const host = String(raw.VERCEL_PROJECT_PRODUCTION_URL || raw.VERCEL_URL || '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '');
+  if (!host) return '';
+  const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host);
+  return `${isLocal ? 'http' : 'https'}://${host}`;
+})();
+
+/** Origin normalisation for CORS entries (scheme-less values become https). */
+function normalizeOrigin(value) {
+  const entry = cleanString(String(value ?? '')).replace(/\/+$/, '');
+  if (!entry) return '';
+  if (entry === '*') return '*';
+  if (/^https?:\/\//i.test(entry)) return entry;
+  return `https://${entry}`;
+}
+
+const betterAuthUrl = raw.BETTER_AUTH_URL.replace(/\/+$/, '');
+const configuredCors = raw.CORS_ORIGINS.split(',')
+  .map(normalizeOrigin)
+  .filter(Boolean);
+
+// The frontend origin is always reachable: CORS_ORIGINS may be omitted on a fresh
+// deployment while BETTER_AUTH_URL / FRONTEND_URL already point at the frontend.
+const frontendUrl = (
+  raw.FRONTEND_URL ||
+  configuredCors.find((origin) => origin !== '*') ||
+  betterAuthUrl
+).replace(/\/+$/, '');
+
+const corsOrigins = [
+  ...new Set(
+    [...configuredCors, betterAuthUrl, frontendUrl]
+      .map(normalizeOrigin)
+      .filter(Boolean),
+  ),
+];
+
+const apiPublicUrl = (
+  raw.API_PUBLIC_URL ||
+  vercelOrigin ||
+  `http://localhost:${raw.PORT}`
+).replace(/\/+$/, '');
+
+if (!corsOrigins.length) {
+  console.warn('[env] CORS_ORIGINS is empty; browser requests will be blocked.');
+}
+
 export const env = Object.freeze({
   NODE_ENV: raw.NODE_ENV,
   IS_TEST: isTest,
   IS_PROD: raw.NODE_ENV === 'production',
+  IS_VERCEL: isVercel,
   PORT: raw.PORT,
   MONGO_URI: raw.MONGODB_CLIENT_URL,
   DB_NAME: isTest ? `${raw.DATABASE_NAME}_test` : raw.DATABASE_NAME,
+  MONGO_MAX_POOL_SIZE: raw.MONGODB_MAX_POOL_SIZE,
+  MONGO_MIN_POOL_SIZE: raw.MONGODB_MIN_POOL_SIZE,
+  DB_CONNECT_TIMEOUT_MS: raw.DB_CONNECT_TIMEOUT_MS,
+  DB_INDEX_SYNC: raw.DB_INDEX_SYNC,
   BETTER_AUTH_SECRET: raw.BETTER_AUTH_SECRET,
-  BETTER_AUTH_URL: raw.BETTER_AUTH_URL.replace(/\/$/, ''),
+  BETTER_AUTH_URL: betterAuthUrl,
   AUTH_COOKIE_PREFIX: raw.AUTH_COOKIE_PREFIX,
-  CORS_ORIGINS: raw.CORS_ORIGINS.split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean),
-  API_PUBLIC_URL: raw.API_PUBLIC_URL.replace(/\/$/, ''),
+  CORS_ORIGINS: corsOrigins,
+  API_PUBLIC_URL: apiPublicUrl,
   LOG_LEVEL: raw.LOG_LEVEL,
   STORAGE_DRIVER: raw.STORAGE_DRIVER || (s3Configured ? 's3' : 'local'),
   S3: {
@@ -88,5 +203,5 @@ export const env = Object.freeze({
   STRIPE_PUBLISHABLE_KEY: raw.STRIPE_PUBLISHABLE_KEY,
   STRIPE_WEBHOOK_SECRET: raw.STRIPE_WEBHOOK_SECRET,
   STRIPE_ENABLED: Boolean(raw.STRIPE_SECRET_KEY),
-  FRONTEND_URL: (raw.FRONTEND_URL || raw.BETTER_AUTH_URL).replace(/\/$/, ''),
+  FRONTEND_URL: frontendUrl,
 });

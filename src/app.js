@@ -4,7 +4,7 @@ import express from 'express';
 import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
 
-import { connectDb } from './config/db.js';
+import { connectDb, pingDb, resetDb } from './config/db.js';
 import { env } from './config/env.js';
 import { errorHandler, notFound } from './middleware/errorHandler.js';
 import { globalLimiter, writeLimiter } from './middleware/rateLimit.js';
@@ -13,27 +13,50 @@ import { ApiError } from './utils/ApiError.js';
 import { logger } from './utils/logger.js';
 import { UPLOADS_DIR } from './utils/storage.js';
 
+/** Stripe posts here; the raw body must reach the signature verifier untouched. */
+const WEBHOOK_PATH = '/api/v1/payments/webhook';
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Build origin matchers from CORS_ORIGINS.
+ * Exact origins are compared literally; entries containing `*` (for example
+ * `https://my-app-*.vercel.app`) become anchored wildcard patterns.
+ */
+function buildOriginMatchers(entries) {
+  return entries.map((entry) => {
+    if (entry === '*') return () => true;
+    if (!entry.includes('*')) return (origin) => origin === entry;
+    const pattern = new RegExp(`^${entry.split('*').map(escapeRegex).join('[^/]*')}$`, 'i');
+    return (origin) => pattern.test(origin);
+  });
+}
+
 export function createApp() {
   const app = express();
 
   app.disable('x-powered-by');
 
-  if (env.IS_PROD) {
-    app.set('trust proxy', 1);
-  }
+  // Vercel (and any reverse proxy) terminates TLS in front of the Function.
+  // `1` (a hop count, not `true`) keeps express-rate-limit's trust-proxy validation happy
+  // and makes req.ip resolve to the real client instead of the proxy.
+  app.set('trust proxy', 1);
 
   // Security
   app.use(helmet({ crossOriginResourcePolicy: false }));
 
   // CORS
+  const originMatchers = buildOriginMatchers(env.CORS_ORIGINS);
   app.use(
     cors({
       origin(origin, cb) {
         if (!origin) return cb(null, true);
 
-        const normalized = String(origin).replace(/\/$/, '');
+        const normalized = String(origin).replace(/\/+$/, '');
 
-        if (env.CORS_ORIGINS.includes(normalized)) {
+        if (originMatchers.some((matches) => matches(normalized))) {
           return cb(null, true);
         }
 
@@ -50,7 +73,11 @@ export function createApp() {
         'Content-Type',
         'Authorization',
         'X-Requested-With',
+        'Accept',
+        'Origin',
+        'Stripe-Signature',
       ],
+      exposedHeaders: ['RateLimit', 'RateLimit-Policy', 'Retry-After'],
       maxAge: 86400,
     }),
   );
@@ -58,11 +85,11 @@ export function createApp() {
   // Cookies
   app.use(cookieParser());
 
-  // Stripe webhook: raw body must come before express.json()
+  // Stripe webhook: raw body must be parsed before express.json().
   app.use(
-    '/api/v1/payments/webhook',
+    WEBHOOK_PATH,
     express.raw({
-      type: 'application/json',
+      type: ['application/json', 'application/*+json'],
       limit: '1mb',
     }),
   );
@@ -106,8 +133,24 @@ export function createApp() {
     });
   });
 
-  // Health check
-  app.get('/health', (req, res) => {
+  // Health check (no database access unless ?db=1 is requested)
+  app.get('/health', async (req, res) => {
+    const wantsDb = req.query.db === '1' || req.query.db === 'true';
+    let database = { status: 'not_checked', latencyMs: null };
+
+    if (wantsDb) {
+      try {
+        await connectDb();
+        database = await pingDb();
+      } catch (err) {
+        logger.warn(
+          { err: { name: err?.name, code: err?.code, message: err?.message } },
+          'Health check database connection failed',
+        );
+        database = { status: 'down', latencyMs: null };
+      }
+    }
+
     res.status(200).json({
       success: true,
       message: 'Digimart API is healthy',
@@ -116,13 +159,15 @@ export function createApp() {
         service: 'digimart-api',
         environment: env.NODE_ENV,
         storage: env.STORAGE_DRIVER,
+        vercel: env.IS_VERCEL,
+        database,
         uptime: Math.round(process.uptime()),
         timestamp: new Date().toISOString(),
       },
     });
   });
 
-  // Static uploads
+  // Static uploads (local driver only; Vercel's filesystem is ephemeral)
   app.use(
     '/api/v1/uploads',
     express.static(UPLOADS_DIR, {
@@ -138,10 +183,31 @@ export function createApp() {
   // API rate limits
   app.use('/api', globalLimiter, writeLimiter);
 
-  // Lazy MongoDB connection for API requests
+  // Lazily connect MongoDB for API requests and reuse the client across invocations.
   app.use('/api', async (_req, _res, next) => {
-    await connectDb();
-    next();
+    try {
+      await connectDb();
+      return next();
+    } catch (err) {
+      logger.error(
+        {
+          err: {
+            name: err?.name,
+            code: err?.code,
+            message: err?.message,
+          },
+        },
+        'MongoDB connection failed',
+      );
+      // Drop the broken client so the next request can retry cleanly.
+      await resetDb().catch(() => {});
+      return next(
+        ApiError.serviceUnavailable(
+          'The database is temporarily unavailable. Please try again in a moment.',
+          'DATABASE_UNAVAILABLE',
+        ),
+      );
+    }
   });
 
   // API routes
@@ -150,6 +216,12 @@ export function createApp() {
   // Error handling
   app.use(notFound);
   app.use(errorHandler);
+
+  if (env.IS_PROD && env.STORAGE_DRIVER === 'local' && !env.IMGBB_API_KEY) {
+    logger.warn(
+      'STORAGE_DRIVER=local on a serverless deployment: files are written to the ephemeral /tmp filesystem and are not shared between Function instances. Set STORAGE_DRIVER=s3 and IMGBB_API_KEY for production uploads.',
+    );
+  }
 
   return app;
 }

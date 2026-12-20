@@ -1,4 +1,3 @@
-import { Server } from 'socket.io';
 import { env } from '../config/env.js';
 import { ApiError } from '../utils/ApiError.js';
 import { verifySignedSessionValue, extractTokenFromCookieHeader } from '../utils/tokens.js';
@@ -19,8 +18,23 @@ function tokenFromHandshake(handshake) {
   return null;
 }
 
-/** Attach Socket.IO to the HTTP server. Connections are authenticated with the same Better Auth session verifier. */
-export function initSocket(httpServer) {
+/**
+ * Attach Socket.IO to the HTTP server. Connections are authenticated with the same
+ * Better Auth session verifier as HTTP.
+ *
+ * Only the long-running server (`src/server.js`) calls this. Vercel Functions cannot
+ * keep WebSocket connections alive, so on Vercel the notification REST endpoints remain
+ * the transport and `emitToUser`/`emitToAdmins` become no-ops. `socket.io` is imported
+ * lazily so serverless cold starts do not pay for it.
+ */
+export async function initSocket(httpServer) {
+  if (env.IS_VERCEL) {
+    logger.warn('Socket.IO is not supported on Vercel Functions; skipping socket server.');
+    return null;
+  }
+
+  const { Server } = await import('socket.io');
+
   ioInstance = new Server(httpServer, {
     cors: { origin: env.CORS_ORIGINS, credentials: true, methods: ['GET', 'POST'] },
   });

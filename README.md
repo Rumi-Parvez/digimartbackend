@@ -51,11 +51,16 @@ Validated at boot with Zod — the process exits if required values are missing.
 | `MONGODB_CLIENT_URL` | yes | — | MongoDB connection string |
 | `BETTER_AUTH_SECRET` | yes | — | Must equal the frontend's Better Auth secret (cookie HMAC + download signing) |
 | `DATABASE_NAME` | no | `DigiMart_DB` | In `NODE_ENV=test` the API appends `_test` automatically |
-| `PORT` | no | `5000` | HTTP port |
+| `MONGODB_MAX_POOL_SIZE` | no | `10` | Per-instance connection pool size (keep small on serverless) |
+| `MONGODB_MIN_POOL_SIZE` | no | `0` | Minimum pooled connections (0 lets serverless instances idle down) |
+| `DB_CONNECT_TIMEOUT_MS` | no | `8000` | Server selection timeout — fail fast instead of hanging |
+| `DB_INDEX_SYNC` | no | `true` | Create/verify indexes on first connection (conflicts are tolerated) |
+| `PORT` | no | `5000` | HTTP port (local server only; Vercel ignores it) |
 | `NODE_ENV` | no | `development` | `development` \| `test` \| `production` |
-| `API_PUBLIC_URL` | no | `http://localhost:5000` | Public base URL used in signed download / local image URLs |
-| `CORS_ORIGINS` | no | `http://localhost:3000` | Comma-separated allowlist (credentials enabled) |
+| `API_PUBLIC_URL` | no | derived | Public base URL of this backend (no `/api/v1`). On Vercel it is derived from `VERCEL_PROJECT_PRODUCTION_URL` / `VERCEL_URL` when omitted |
+| `CORS_ORIGINS` | no | `FRONTEND_URL` / `BETTER_AUTH_URL` | Comma-separated allowlist (credentials enabled). Supports `*` wildcards such as `https://app-*.vercel.app`; `BETTER_AUTH_URL` and `FRONTEND_URL` are always included |
 | `BETTER_AUTH_URL` | no | `http://localhost:3000` | Frontend origin (informational) |
+| `FRONTEND_URL` | no | first CORS origin | Frontend origin used for Stripe success/cancel redirects |
 | `AUTH_COOKIE_PREFIX` | no | `better-auth` | Cookie names: `better-auth.session_token`, `__Secure-better-auth.session_token` |
 | `LOG_LEVEL` | no | `info` | pino level (`silent` in tests) |
 | `STORAGE_DRIVER` | no | `local` | `local` (private disk storage) or `s3` |
@@ -66,47 +71,86 @@ Validated at boot with Zod — the process exits if required values are missing.
 | `RATE_LIMIT_MAX` | no | `300` | Global API requests / 15 min / IP (skipped in test) |
 | `RATE_LIMIT_WRITE_MAX` | no | `60` | Mutating requests / 15 min / IP (skipped in test) |
 | `DOWNLOAD_URL_TTL_SECONDS` | no | `300` | Signed download URL lifetime (30–900s) |
+| `STRIPE_SECRET_KEY` | no | — | Enables hosted Stripe Checkout (`/api/v1/payments/*`) |
+| `STRIPE_PUBLISHABLE_KEY` | no | — | Optional, exposed through `GET /api/v1/payments/config` |
+| `STRIPE_WEBHOOK_SECRET` | no | — | Verifies `Stripe-Signature` on `POST /api/v1/payments/webhook` |
+
+Values are trimmed and unquoted automatically, and bare hosts (`my-api.vercel.app`) are normalised to `https://…`, so pasting a URL without a scheme no longer crashes every request at boot.
 
 ## Deploying on Vercel
 
-Set the Vercel project's **Root Directory** to `digimartbackend`. The package entry points at the default
-Express app exported by `src/app.js`, which Vercel serves as a Function; the official integration does not require
-a custom build command, output directory, or `vercel.json`. The API routes, body parsing, CORS, error
-handler, and lazy MongoDB connection are part of that exported app. The standalone `src/server.js`
-continues to start the HTTP and Socket.IO servers for local development.
+Vercel detects Express automatically from the default export in [`src/app.js`](src/app.js) — this is the
+entry Vercel builds into a single Function. [`src/server.js`](src/server.js) re-exports the same app and only
+opens an HTTP listener (plus Socket.IO) when executed directly, so whichever entry Vercel resolves it serves
+the API without binding a port. No build command, output directory, or `vercel.json` is required.
 
-Configure these values in the Vercel project's Environment Variables for every environment you deploy:
+1. Set the Vercel project's **Root Directory** to `digimartbackend` (Framework Preset: Express).
+2. Add the environment variables below for Production (and Preview if used).
+3. Deploy, then request `https://<deployment>/health` → `{ "success": true, "data": { "status": "ok", … } }`.
 
 | Variable | Deployment value |
 | --- | --- |
-| `MONGODB_CLIENT_URL` | Reachable MongoDB Atlas connection string; allow Vercel network access in Atlas |
+| `MONGODB_CLIENT_URL` | MongoDB Atlas connection string; allow Vercel in Atlas → Network Access (`0.0.0.0/0` or Vercel's IP ranges) |
 | `DATABASE_NAME` | Application database name (normally `DigiMart_DB`) |
 | `BETTER_AUTH_SECRET` | Same secret configured in the frontend Better Auth app |
-| `BETTER_AUTH_URL` | Deployed frontend origin |
-| `CORS_ORIGINS` | Comma-separated exact frontend origins, without trailing slashes |
-| `API_PUBLIC_URL` | Deployed backend origin, without `/api/v1` |
+| `BETTER_AUTH_URL` | Deployed frontend origin (e.g. `https://your-app.vercel.app`) |
+| `CORS_ORIGINS` | Comma-separated exact frontend origins, without trailing slashes (wildcards allowed for previews) |
 | `FRONTEND_URL` | Deployed frontend origin used by Stripe redirect URLs |
+| `API_PUBLIC_URL` | Optional — derived from `VERCEL_PROJECT_PRODUCTION_URL` when omitted. Set it if you use a custom domain and signed download URLs should use it |
+| `STORAGE_DRIVER=s3` + `S3_*` | Private bucket for digital product files |
+| `IMGBB_API_KEY` | Public image hosting |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Stripe Checkout + webhook verification |
 
 Set `NEXT_PUBLIC_API_URL` in the frontend deployment to `<API_PUBLIC_URL>/api/v1`. Keep
 `NEXT_PUBLIC_API_URL`, `CORS_ORIGINS`, and Better Auth URLs in sync when using preview deployments.
-The API's `/health` route does not require MongoDB; database-backed requests connect on demand and
-reuse the MongoDB client across warm Function invocations.
 
-For production uploads, set `STORAGE_DRIVER=s3` and all required `S3_*` values for private digital
-files, and set `IMGBB_API_KEY` for public images. Vercel's filesystem is temporary, so the local
-storage fallback is suitable only for development and disposable uploads. Vercel's request-size limit
-also means large multipart uploads may be rejected before the API's configured file-size limit applies;
-use direct-to-object-storage uploads for files beyond the platform limit.
+### How the serverless runtime is handled
 
-Stripe webhooks use `POST /api/v1/payments/webhook`. The raw JSON parser is mounted before JSON parsing;
-set `STRIPE_SECRET_KEY` and the matching `STRIPE_WEBHOOK_SECRET` in Vercel, then configure the Stripe
-endpoint to use the deployed API URL. Never route this endpoint through middleware that parses or changes
-the request body first.
+- **MongoDB connection reuse:** the client/database is cached on `globalThis` and one in-flight connection
+  promise is shared, so concurrent requests in the same warm Function never open extra clients. The pool is
+  bounded (`MONGODB_MAX_POOL_SIZE`, default 10) and fails fast (`DB_CONNECT_TIMEOUT_MS`, default 8s).
+- **Health check:** `GET /health` never touches MongoDB. `GET /health?db=1` performs a bounded `ping` and
+  reports `data.database.status` (`up` / `down` / `not_checked`).
+- **Errors:** database connectivity failures return `503 DATABASE_UNAVAILABLE` instead of an opaque `500`,
+  and their root cause is logged with `name`/`code`/`message`. Invalid environment variables fail at boot with
+  the exact variable names in the log.
+- **Indexes:** created once per process in parallel per collection. A pre-existing index with a different
+  definition (MongoDB error 85/86/125) is logged and skipped instead of rejecting the connection.
+- **Stripe webhooks:** `POST /api/v1/payments/webhook` gets an `express.raw()` parser mounted before
+  `express.json()`, so signature verification receives the untouched request body
+  (`application/json` and `application/*+json`). Set `STRIPE_SECRET_KEY` and the matching
+  `STRIPE_WEBHOOK_SECRET`, then point the Stripe endpoint at the deployed URL.
+- **Uploads:** Vercel's filesystem is read-only except `/tmp`, and `/tmp` is temporary and per-instance.
+  Configure `STORAGE_DRIVER=s3` + `S3_*` for private digital files and `IMGBB_API_KEY` for public images.
+  The local driver still works for development. Vercel's 4.5 MB request-body limit also applies to multipart
+  uploads before the API's configured limits; use direct-to-object-storage uploads for larger files.
+- **Socket.IO:** Vercel Functions cannot keep persistent WebSocket connections, so Socket.IO is disabled on
+  Vercel (`initSocket` becomes a no-op). All notification and activity data remains available through the
+  REST endpoints. Run the long-running `src/server.js` process (or a separate Socket.IO host) if live pushes
+  are required.
+- **Rate limits:** `express-rate-limit` uses its in-memory store, so limits are enforced per warm Function
+  instance (and per process locally). `trust proxy` is set to `1` so `req.ip` resolves to the real client
+  behind Vercel's proxy instead of triggering express-rate-limit validation errors.
 
-Socket.IO works with the local HTTP server started by `src/server.js`, but Vercel Functions do not keep
-the persistent connections it requires. Socket.IO pushes are therefore unavailable on Vercel; use a
-separately hosted persistent Socket.IO service or a managed realtime provider if production live events
-are required. The REST notification endpoints remain available.
+### Troubleshooting 500s on Vercel
+
+| Symptom | Root cause | Fix |
+| --- | --- | --- |
+| Every route returns `500` / `FUNCTION_INVOCATION_FAILED` | Missing or invalid environment variable (Zod throws at import) | Check the deployment's runtime log for `Invalid environment configuration -> …` and set the named variables |
+| API routes hang or return `500`/`503`, `/health` works | MongoDB Atlas blocked the connection or the URI is malformed/unencoded | Allow Vercel in Atlas Network Access; URL-encode special characters in the password; call `/health?db=1` |
+| First request after idle is slow or times out | Cold start connects + verifies indexes | Expected once per instance; indexes are now parallel and bounded by `DB_CONNECT_TIMEOUT_MS` |
+| `401 INVALID_SESSION` for every user | `BETTER_AUTH_SECRET` differs from the frontend (or has whitespace) | Copy the exact secret; values are trimmed automatically, but both apps must match |
+| Browser shows a CORS error | Frontend origin not in `CORS_ORIGINS` | Add the exact frontend origin (no trailing slash) or a `https://app-*.vercel.app` pattern |
+| Webhook returns `INVALID_WEBHOOK_SIGNATURE` | Wrong `STRIPE_WEBHOOK_SECRET` or a proxy rewrote the body | Copy the signing secret from the Stripe endpoint; keep the raw-body parser before `express.json()` |
+| Uploaded files 404 for other users | Local storage on ephemeral serverless disk | Use `STORAGE_DRIVER=s3` and `IMGBB_API_KEY` |
+
+### Local verification
+
+```bash
+npm run dev            # http://localhost:5000  (server + Socket.IO)
+npm test               # integration suite, including deployment tests
+npx vercel dev         # optional: run through the Vercel CLI runtime
+```
 
 ## Scripts
 
@@ -194,7 +238,7 @@ joins `user:<userId>` and, for admins, `admin`. Unauthenticated sockets are reje
 
 ## Tests
 
-`tests/` contains 17 integration tests covering auth verification, role guards, CORS, seller application
+`tests/` contains 18 integration test files (32 tests) covering auth verification, role guards, CORS, seller application
 lifecycle, product moderation and catalog rules, cart/wishlist, orders + settlement + signed download
 streaming, reviews + moderation, dashboards/analytics aggregations, admin user safety rules, activity
 logs, profile whitelisting, home aggregation, uploads and notifications. Each file bootstraps a clean

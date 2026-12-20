@@ -1,0 +1,7 @@
+# Keep the deployment bundle small. Runtime files and tests are not needed on Vercel.
+.vercel/
+.env
+.env.*
+storage/
+tests/
+*.md

@@ -3,9 +3,29 @@ import { env } from './env.js';
 import { COLLECTIONS } from './constants.js';
 import { logger } from '../utils/logger.js';
 
-let client = null;
-let db = null;
-let connectPromise = null;
+/**
+ * MongoDB access for both a long-running server and short-lived serverless Functions.
+ *
+ * - The client/database pair is cached on `globalThis`, so it survives module reloads
+ *   (`node --watch`) and is reused by every warm Function invocation.
+ * - Index creation runs once per process, is grouped per collection, tolerates
+ *   pre-existing equivalent indexes with different names (error 85/86), and can never
+ *   take the whole API down. A failing index build used to reject `connectDb()` and
+ *   turn every API request into an HTTP 500.
+ * - Pool sizes stay small because many Function instances may connect at once.
+ */
+
+const CACHE_KEY = Symbol.for('digimart.mongodb');
+const cache =
+  globalThis[CACHE_KEY] ??
+  (globalThis[CACHE_KEY] = {
+    client: null,
+    db: null,
+    dbName: null,
+    connectPromise: null,
+    indexesPromise: null,
+    backfillDone: false,
+  });
 
 const INDEXES = [
   // 1. Users (Better Auth `user` collection + app fields)
@@ -67,39 +87,138 @@ const INDEXES = [
   ],
 ];
 
+/** MongoDB error codes raised when an equivalent index already exists under another name. */
+const INDEX_CONFLICT_CODES = new Set([85, 86]);
+/** MongoDB error codes raised when another index build is already in progress. */
+const INDEX_BUILD_IN_PROGRESS_CODES = new Set([125]);
+
+const MONGO_CLIENT_OPTIONS = Object.freeze({
+  maxPoolSize: env.MONGO_MAX_POOL_SIZE,
+  minPoolSize: env.MONGO_MIN_POOL_SIZE,
+  // A Function must fail fast instead of hanging until Vercel's timeout.
+  serverSelectionTimeoutMS: env.DB_CONNECT_TIMEOUT_MS,
+  connectTimeoutMS: env.DB_CONNECT_TIMEOUT_MS + 2000,
+  socketTimeoutMS: 45000,
+  maxIdleTimeMS: 60000,
+  retryWrites: true,
+  appName: 'digimart-api',
+});
+
+function groupIndexes() {
+  const grouped = new Map();
+  for (const entry of INDEXES) {
+    const [collection, keys, options] = entry;
+    if (!grouped.has(collection)) grouped.set(collection, []);
+    grouped.get(collection).push({ keys, options });
+  }
+  return grouped;
+}
+
+/**
+ * Create every index. Equivalent-but-differently-named indexes are logged and skipped,
+ * because Better Auth (or an earlier deployment) may have created them already.
+ * Real failures (permissions, malformed spec) are re-thrown.
+ */
 export async function createIndexes(database) {
   const results = [];
-  for (const [collection, keys, options] of INDEXES) {
-    await database.collection(collection).createIndex(keys, options);
-    results.push(`${collection}:${options.name}`);
+  for (const [collection, entries] of groupIndexes()) {
+    const settled = await Promise.allSettled(
+      entries.map(({ keys, options }) =>
+        database.collection(collection).createIndex(keys, options),
+      ),
+    );
+
+    settled.forEach((result, index) => {
+      const { options } = entries[index];
+      if (result.status === 'fulfilled') {
+        results.push(`${collection}:${options.name}`);
+        return;
+      }
+
+      const err = result.reason || {};
+      if (INDEX_CONFLICT_CODES.has(err.code) || INDEX_BUILD_IN_PROGRESS_CODES.has(err.code)) {
+        logger.warn(
+          { collection, index: options.name, code: err.code },
+          'Index already exists with a different definition/name; keeping the existing index',
+        );
+        return;
+      }
+
+      logger.error(
+        { collection, index: options.name, code: err.code, err: err.message },
+        'Failed to create MongoDB index',
+      );
+      throw err;
+    });
   }
   return results;
 }
 
-/** Backfill string `id` for Better Auth users stored with ObjectId `_id` only. Idempotent. */
-async function backfillUserIds(database) {
-  await database.collection(COLLECTIONS.USER).updateMany(
-    { id: { $exists: false }, _id: { $type: 'objectId' } },
-    [{ $set: { id: { $toString: '$_id' } } }],
-  );
+/** Best-effort index sync used at connection time: never rejects. */
+export async function ensureIndexes(database) {
+  if (!env.DB_INDEX_SYNC) return [];
+  if (cache.indexesPromise) return cache.indexesPromise;
+
+  cache.indexesPromise = (async () => {
+    try {
+      return await createIndexes(database);
+    } catch (err) {
+      logger.error(
+        { err: err.message, code: err.code },
+        'Index synchronisation failed; continuing without blocking API traffic',
+      );
+      return [];
+    }
+  })();
+
+  return cache.indexesPromise;
 }
 
-export async function connectDb({ uri = env.MONGO_URI, dbName = env.DB_NAME } = {}) {
-  if (db) return db;
-  if (connectPromise) return connectPromise;
+/** Backfill string `id` for Better Auth users stored with ObjectId `_id` only. Idempotent. */
+async function backfillUserIds(database) {
+  if (cache.backfillDone) return;
+  try {
+    await database.collection(COLLECTIONS.USER).updateMany(
+      { id: { $exists: false }, _id: { $type: 'objectId' } },
+      [{ $set: { id: { $toString: '$_id' } } }],
+    );
+    cache.backfillDone = true;
+  } catch (err) {
+    // Non-fatal: authentication resolves both `id` and `_id` shapes anyway.
+    logger.warn({ err: err.message }, 'User id backfill skipped');
+  }
+}
 
-  const pendingClient = new MongoClient(uri, { serverSelectionTimeoutMS: 15000 });
-  connectPromise = (async () => {
+/**
+ * Connect (or reuse) the MongoDB client.
+ * Concurrent callers share one in-flight connection promise.
+ */
+export async function connectDb({ uri = env.MONGO_URI, dbName = env.DB_NAME } = {}) {
+  if (cache.db && cache.dbName === dbName) return cache.db;
+  if (cache.connectPromise && cache.dbName === dbName) return cache.connectPromise;
+
+  // A cached client bound to another database (tests, scripts) must be released first.
+  if (cache.client) await closeDb().catch(() => {});
+
+  cache.dbName = dbName;
+  const pendingClient = new MongoClient(uri, MONGO_CLIENT_OPTIONS);
+
+  cache.connectPromise = (async () => {
     try {
       await pendingClient.connect();
       const database = pendingClient.db(dbName);
-      await createIndexes(database);
+      cache.client = pendingClient;
+      cache.db = database;
+
+      await ensureIndexes(database);
       await backfillUserIds(database);
-      client = pendingClient;
-      db = database;
+
       logger.info({ db: dbName }, 'MongoDB connected and indexes ensured');
       return database;
     } catch (err) {
+      cache.client = null;
+      cache.db = null;
+      cache.indexesPromise = null;
       try {
         await pendingClient.close();
       } catch (closeError) {
@@ -107,26 +226,61 @@ export async function connectDb({ uri = env.MONGO_URI, dbName = env.DB_NAME } = 
       }
       throw err;
     } finally {
-      connectPromise = null;
+      cache.connectPromise = null;
     }
   })();
 
-  return connectPromise;
+  return cache.connectPromise;
 }
 
 export function getDb() {
-  if (!db) throw new Error('Database not connected. Call connectDb() first.');
-  return db;
+  if (!cache.db) throw new Error('Database not connected. Call connectDb() first.');
+  return cache.db;
 }
 
 export function col(name) {
   return getDb().collection(name);
 }
 
-export async function closeDb() {
-  if (client) {
-    await client.close();
-    client = null;
-    db = null;
+/** Ping the database with a hard timeout (used by /health?db=1). Never throws. */
+export async function pingDb(timeoutMs = 2000) {
+  if (!cache.db) return { status: 'down', latencyMs: null };
+  const startedAt = Date.now();
+  let timer;
+  try {
+    await Promise.race([
+      cache.db.command({ ping: 1 }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('MongoDB ping timed out')), timeoutMs);
+      }),
+    ]);
+    return { status: 'up', latencyMs: Date.now() - startedAt };
+  } catch (err) {
+    logger.warn({ err: err.message }, 'MongoDB ping failed');
+    return { status: 'down', latencyMs: null };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
+}
+
+/** Drop the cached client so the next request attempts a fresh connection. */
+export async function resetDb() {
+  const current = cache.client;
+  cache.client = null;
+  cache.db = null;
+  cache.dbName = null;
+  cache.connectPromise = null;
+  cache.indexesPromise = null;
+  cache.backfillDone = false;
+  if (current) {
+    try {
+      await current.close();
+    } catch (err) {
+      logger.warn({ err: err.message }, 'Failed to close MongoDB client');
+    }
+  }
+}
+
+export async function closeDb() {
+  await resetDb();
 }

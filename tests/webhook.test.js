@@ -38,6 +38,15 @@ test('deployment: Stripe webhook verifies the untouched raw request body', async
   assert.equal(valid.status, 200, JSON.stringify(valid.body));
   assert.equal(valid.body.handled, false);
 
+  // Proxies/platforms may append a charset to Stripe's Content-Type; raw parsing must still apply.
+  const withCharset = await request(boot.app)
+    .post('/api/v1/payments/webhook')
+    .set('Content-Type', 'application/json; charset=utf-8')
+    .set('stripe-signature', signature)
+    .send(rawBody);
+  assert.equal(withCharset.status, 200, JSON.stringify(withCharset.body));
+  assert.equal(withCharset.body.handled, false);
+
   const invalid = await request(boot.app)
     .post('/api/v1/payments/webhook')
     .set('Content-Type', 'application/json')

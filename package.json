@@ -4,6 +4,9 @@
   "description": "Digimart — Digital Product Marketplace REST API (Express + MongoDB)",
   "main": "src/app.js",
   "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",

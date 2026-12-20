@@ -14,6 +14,20 @@ const MULTER_MESSAGES = {
   LIMIT_PART_COUNT: 'Too many form parts were sent.',
 };
 
+/** MongoDB driver errors that mean "the database is unreachable", not "the request was bad". */
+const DB_UNAVAILABLE_ERRORS = new Set([
+  'MongoServerSelectionError',
+  'MongoNetworkError',
+  'MongoNetworkTimeoutError',
+  'MongoServerClosedError',
+  'MongoTopologyClosedError',
+  'MongoNotConnectedError',
+  'MongoTimeoutError',
+  'MongoPoolClearedError',
+]);
+
+const DB_UNAVAILABLE_CODES = new Set(['ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN']);
+
 // eslint-disable-next-line no-unused-vars
 export function errorHandler(err, req, res, next) {
   if (res.headersSent) return next(err);
@@ -48,6 +62,11 @@ export function errorHandler(err, req, res, next) {
     status = 413;
     code = 'PAYLOAD_TOO_LARGE';
     message = 'Request body is too large.';
+  } else if (DB_UNAVAILABLE_ERRORS.has(err?.name) || DB_UNAVAILABLE_CODES.has(err?.code)) {
+    // A dropped/refused MongoDB connection is an availability problem (503), not a bug (500).
+    status = 503;
+    code = 'DATABASE_UNAVAILABLE';
+    message = 'The database is temporarily unavailable. Please try again in a moment.';
   } else if (err?.code === 11000) {
     status = 409;
     code = 'DUPLICATE_KEY';
@@ -65,7 +84,20 @@ export function errorHandler(err, req, res, next) {
   }
 
   if (status >= 500) {
-    logger.error({ err, method: req.method, url: req.originalUrl }, 'Unhandled server error');
+    const logContext = {
+      err,
+      errorName: err?.name,
+      errorCode: err?.code,
+      method: req.method,
+      url: req.originalUrl,
+    };
+    // Intentional 5xx responses (e.g. 503 DATABASE_UNAVAILABLE) were already logged with
+    // their root cause at the source; avoid reporting the same failure as an unhandled bug.
+    if (err?.isApiError) {
+      logger.warn(logContext, 'Request completed with a 5xx API error');
+    } else {
+      logger.error(logContext, 'Unhandled server error');
+    }
   }
 
   const body = { success: false, code, message };

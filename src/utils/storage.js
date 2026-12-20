@@ -9,15 +9,38 @@ import { env } from '../config/env.js';
 import { ApiError } from './ApiError.js';
 import { logger } from './logger.js';
 
-const ROOT = process.env.VERCEL === '1'
+// Vercel's filesystem is read-only except for /tmp, and /tmp is per-instance/ephemeral.
+const ROOT = env.IS_VERCEL
   ? path.join(os.tmpdir(), 'digimart-storage')
   : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../storage');
 export const PRIVATE_DIR = path.join(ROOT, 'private');
 export const UPLOADS_DIR = path.join(ROOT, 'uploads');
 
+let storageDirsReady = false;
+let storageWarningLogged = false;
+
+/** Create local storage directories once, never throwing during module evaluation. */
 export function ensureStorageDirs() {
-  for (const dir of [PRIVATE_DIR, UPLOADS_DIR]) fs.mkdirSync(dir, { recursive: true });
+  if (storageDirsReady) return;
+  try {
+    for (const dir of [PRIVATE_DIR, UPLOADS_DIR]) fs.mkdirSync(dir, { recursive: true });
+    storageDirsReady = true;
+  } catch (err) {
+    // A read-only filesystem must not crash the whole Function at import time.
+    logger.warn({ err: err.message, root: ROOT }, 'Local storage directory is not writable');
+  }
 }
+
+function warnLocalStorageInProd() {
+  if (storageWarningLogged) return;
+  storageWarningLogged = true;
+  if (env.IS_PROD && env.STORAGE_DRIVER === 'local') {
+    logger.warn(
+      'STORAGE_DRIVER=local stores files on ephemeral disk. Use STORAGE_DRIVER=s3 (private files) and IMGBB_API_KEY (public images) in production.',
+    );
+  }
+}
+
 ensureStorageDirs();
 
 const IMAGE_EXT = {
@@ -74,6 +97,8 @@ export async function savePrivateFile(buffer, ext = 'bin') {
     return key;
   }
   const target = path.join(PRIVATE_DIR, key);
+  warnLocalStorageInProd();
+  ensureStorageDirs();
   await fsp.mkdir(path.dirname(target), { recursive: true });
   await fsp.writeFile(target, buffer);
   return key;
@@ -191,6 +216,8 @@ export async function uploadImage(buffer, mime, originalName = 'image') {
     return url;
   }
   const filename = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
+  warnLocalStorageInProd();
+  ensureStorageDirs();
   await fsp.mkdir(UPLOADS_DIR, { recursive: true });
   await fsp.writeFile(path.join(UPLOADS_DIR, filename), buffer);
   return `${env.API_PUBLIC_URL}/api/v1/uploads/${filename}`;
