@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import request from 'supertest';
 
 process.env.NODE_ENV = 'test';
+process.env.STRIPE_WEBHOOK_SECRET = '';
 
 let boot;
 let makeActor;

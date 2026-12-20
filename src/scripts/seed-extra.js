@@ -167,7 +167,7 @@ Trust is the backbone of every digital marketplace. Buyers need assurance that e
 DigiMart validates Better Auth sessions on both the Next.js 16 proxy layer and the Express 5 API using timing-safe HMAC-SHA256 verification and live database lookups.
 
 ### Strict Role Boundaries
-New accounts can register directly as Buyers or Sellers; Google and GitHub sign-ups default to Buyer. Seller and Admin actions—publishing products, approving applications, moderating reviews, and processing withdrawals—are strictly gated server-side, and Admin can never be self-selected.`,
+New accounts always start as Buyers; Google and GitHub sign-ups also default to Buyer. Sellers are promoted only after an admin approves a Become a Seller application. Seller and Admin actions-publishing products, approving applications, moderating reviews, and processing withdrawals-are strictly gated server-side, and Admin can never be self-selected.`,
   },
   {
     slug: 'sharing-products-with-qr-codes-and-seo',

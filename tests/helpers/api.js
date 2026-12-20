@@ -1,6 +1,17 @@
 import crypto from 'node:crypto';
 import request from 'supertest';
 
+if (process.env.NODE_ENV === 'test') {
+  process.env.API_PUBLIC_URL = 'http://localhost:5000';
+  process.env.FRONTEND_URL = 'http://localhost:3000';
+  process.env.STORAGE_DRIVER = 'local';
+  process.env.IMGBB_API_KEY = '';
+  process.env.DOWNLOAD_URL_TTL_SECONDS = '300';
+  if (process.env.STRIPE_WEBHOOK_SECRET === undefined) {
+    process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_only';
+  }
+}
+
 /** Import modules AFTER NODE_ENV=test is set by the test file, reset the test DB, build the app. */
 export async function bootstrap() {
   const dbMod = await import('../../src/config/db.js');

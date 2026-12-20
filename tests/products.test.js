@@ -110,7 +110,6 @@ test('products: seller submission, admin moderation and public catalog lifecycle
   assert.equal(publicList.body.meta.total, 1);
   assert.equal(publicList.body.data[0].id, product.id);
   assert.ok(!JSON.stringify(publicList.body).includes('digitalFile'));
-
   const detail = await request(app).get(`/api/v1/products/${product.slug}`);
   assert.equal(detail.status, 200);
   assert.equal(detail.body.data.fullDescription.length > 20, true);
