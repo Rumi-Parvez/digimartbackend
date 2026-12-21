@@ -23,9 +23,24 @@ export function productCard(p) {
     rating: round2(p.rating || 0),
     reviewCount: p.reviewCount || 0,
     totalSales: p.totalSales || 0,
+    latestUpdateAt: p.latestUpdateAt || null,
     createdAt: p.createdAt,
     updatedAt: p.updatedAt,
   };
+}
+
+/** Public list of changelog entries for a product (newest first). */
+export function productUpdatesView(p) {
+  return (Array.isArray(p.updates) ? p.updates : [])
+    .slice()
+    .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
+    .map((u) => ({
+      id: u.id || null,
+      title: u.title,
+      message: u.message,
+      version: u.version || null,
+      createdAt: u.createdAt || null,
+    }));
 }
 
 /** Public product detail — never exposes the private digital file / storage key. */
@@ -34,6 +49,7 @@ export function publicProductDetail(p) {
     ...productCard(p),
     fullDescription: p.fullDescription,
     previewImages: Array.isArray(p.previewImages) ? p.previewImages : [],
+    updates: productUpdatesView(p),
     status: p.status,
     approvedAt: p.approvedAt || null,
   };

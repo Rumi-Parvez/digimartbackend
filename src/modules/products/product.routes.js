@@ -15,6 +15,7 @@ import {
   getSellerProduct,
   listPublic,
   listSellerProductsHandler,
+  postProductUpdate,
   recent,
   rejectProduct,
   trending,
@@ -28,6 +29,7 @@ import {
   listLimitQuerySchema,
   productIdParams,
   productSlugParams,
+  productUpdateBodySchema,
   publicListQuerySchema,
   rejectProductBodySchema,
   sellerListQuerySchema,
@@ -74,6 +76,11 @@ sellerProductsRouter.patch(
   productUpload,
   validate({ params: productIdParams, body: updateProductBodySchema }),
   updateSellerProduct,
+);
+sellerProductsRouter.post(
+  '/:id/updates',
+  validate({ params: productIdParams, body: productUpdateBodySchema }),
+  postProductUpdate,
 );
 sellerProductsRouter.delete('/:id', validate({ params: productIdParams }), deleteSellerProduct);
 

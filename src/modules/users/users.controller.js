@@ -60,7 +60,7 @@ export const getPublicSeller = asyncHandler(async (req, res) => {
   if (!seller) throw ApiError.notFound('Seller profile not found.', 'SELLER_NOT_FOUND');
 
   const productCol = col(COLLECTIONS.PRODUCT);
-  const [products, statsRows] = await Promise.all([
+  const [products, statsRows, followersCount, following] = await Promise.all([
     productCol
       .find({ sellerId: seller.id, status: PRODUCT_STATUS.APPROVED })
       .sort({ createdAt: -1 })
@@ -79,6 +79,15 @@ export const getPublicSeller = asyncHandler(async (req, res) => {
         },
       ])
       .toArray(),
+    col(COLLECTIONS.USER).countDocuments({
+      'following.creatorId': { $in: [seller.id, String(seller._id)].filter(Boolean) },
+    }),
+    req.auth?.userId
+      ? col(COLLECTIONS.USER).findOne(
+          { id: req.auth.userId, 'following.creatorId': seller.id },
+          { projection: { _id: 1 } },
+        )
+      : null,
   ]);
   const stats = statsRows[0] || { productsCount: 0, totalSales: 0, avgRating: 0 };
 
@@ -92,6 +101,9 @@ export const getPublicSeller = asyncHandler(async (req, res) => {
         bio: seller.bio || null,
         storeName: seller.storeName || null,
         storeDescription: seller.storeDescription || null,
+        verified: Boolean(seller.sellerVerified),
+        followersCount,
+        isFollowing: Boolean(following),
         memberSince: seller.createdAt,
       },
       stats: {

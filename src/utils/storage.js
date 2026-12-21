@@ -8,6 +8,13 @@ import { fileURLToPath } from 'node:url';
 import { env } from '../config/env.js';
 import { ApiError } from './ApiError.js';
 import { logger } from './logger.js';
+import {
+  createSupabaseSignedDownloadUrl,
+  deleteSupabaseObject,
+  isSupabaseConfigured,
+  uploadSupabaseObject,
+  uploadSupabasePublicImage,
+} from './supabaseStorage.js';
 
 // Vercel's filesystem is read-only except for /tmp, and /tmp is per-instance/ephemeral.
 const ROOT = env.IS_VERCEL
@@ -81,9 +88,16 @@ function safeFileName(name = 'file') {
 }
 
 /** Store a digital product file privately. Returns its private storage key. */
-export async function savePrivateFile(buffer, ext = 'bin') {
+export async function savePrivateFile(buffer, ext = 'bin', options = {}) {
   const safeExt = String(ext).toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin';
-  const key = `digital/${Date.now()}-${crypto.randomUUID()}.${safeExt}`;
+  const key = options.path || `digital/${Date.now()}-${crypto.randomUUID()}.${safeExt}`;
+  if (env.STORAGE_DRIVER === 'supabase') {
+    return uploadSupabaseObject({
+      path: key,
+      buffer,
+      mimeType: options.mimeType || 'application/octet-stream',
+    });
+  }
   if (env.STORAGE_DRIVER === 's3') {
     const { client, mod } = await getS3();
     await client.send(
@@ -104,10 +118,15 @@ export async function savePrivateFile(buffer, ext = 'bin') {
   return key;
 }
 
-export async function deletePrivateFile(key) {
+export async function deletePrivateFile(key, driver) {
   if (!key) return;
+  const effectiveDriver = driver || env.STORAGE_DRIVER;
   try {
-    if (env.STORAGE_DRIVER === 's3') {
+    if (effectiveDriver === 'supabase') {
+      await deleteSupabaseObject(key);
+      return;
+    }
+    if (effectiveDriver === 's3') {
       const { client, mod } = await getS3();
       await client.send(new mod.DeleteObjectCommand({ Bucket: env.S3.bucket, Key: key }));
       return;
@@ -142,11 +161,18 @@ export async function createSignedDownloadUrl({
   orderId,
   productId,
   buyerId,
+  driver,
   expiresIn = env.DOWNLOAD_URL_TTL_SECONDS,
 }) {
   const nowSec = Math.floor(Date.now() / 1000);
+  const effectiveDriver = driver || env.STORAGE_DRIVER;
+  if (effectiveDriver === 'supabase') {
+    // Supabase signed URLs are short-lived (120 seconds by default).
+    const ttl = Math.min(Number(expiresIn) || env.SUPABASE.downloadTtlSeconds, env.SUPABASE.downloadTtlSeconds);
+    return createSupabaseSignedDownloadUrl({ path: key, fileName, expiresIn: ttl });
+  }
   const ttl = Math.min(900, Math.max(30, Number(expiresIn) || 300));
-  if (env.STORAGE_DRIVER === 's3') {
+  if (effectiveDriver === 's3') {
     const { client, mod } = await getS3();
     const url = await mod.getSignedUrl(
       client,
@@ -196,7 +222,7 @@ export function getLocalFilePath(key) {
 
 const IMGBB_UPLOAD_URL = 'https://api.imgbb.com/1/upload';
 
-/** Upload a public image (avatars, thumbnails, previews). Falls back to local uploads when imgbb is not configured. */
+/** Upload a public image (avatars, thumbnails, previews). Uses imgbb, then Supabase public images, then local disk. */
 export async function uploadImage(buffer, mime, originalName = 'image') {
   const ext = IMAGE_EXT[mime] || 'jpg';
   if (env.IMGBB_API_KEY) {
@@ -214,6 +240,9 @@ export async function uploadImage(buffer, mime, originalName = 'image') {
       throw new ApiError(502, 'IMAGE_UPLOAD_FAILED', 'Image upload failed. Please try again.');
     }
     return url;
+  }
+  if (isSupabaseConfigured()) {
+    return uploadSupabasePublicImage({ buffer, mimeType: mime, ext });
   }
   const filename = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
   warnLocalStorageInProd();

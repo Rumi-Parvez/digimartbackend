@@ -12,6 +12,7 @@ export const createOrderSchema = z
       .max(50)
       .optional(),
     fromCart: z.boolean().optional(),
+    couponCode: z.string().trim().min(2).max(32).optional(),
   })
   .strict()
   .superRefine((val, ctx) => {

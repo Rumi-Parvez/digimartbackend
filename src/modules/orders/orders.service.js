@@ -12,6 +12,12 @@ import { ApiError } from '../../utils/ApiError.js';
 import { effectivePrice, round2 } from '../../utils/money.js';
 import { generateOrderId } from '../../utils/slug.js';
 import { logActivity, notifyUserById } from '../../utils/notify.js';
+import {
+  normalizeCouponCode,
+  releaseCouponUsage,
+  reserveCouponUsage,
+  validateCouponForSubtotal,
+} from '../coupons/coupons.service.js';
 
 const CURRENCY = 'USD';
 
@@ -53,6 +59,8 @@ export function buyerOrderView(order) {
     items: (order.items || []).map(orderItemView),
     subtotal: order.subtotal,
     discountTotal: order.discountTotal,
+    couponCode: order.couponCode || null,
+    couponDiscount: order.couponDiscount || 0,
     totalAmount: order.totalAmount,
     currency: order.currency || CURRENCY,
     status: order.status,
@@ -123,7 +131,7 @@ async function generateUniqueOrderId() {
  * Create a pending (unpaid) order. All prices are recomputed from the database —
  * client-provided prices are never accepted.
  */
-export async function createPendingOrder({ user, auth, items, fromCart }) {
+export async function createPendingOrder({ user, auth, items, fromCart, couponCode }) {
   let productIds;
   if (Array.isArray(items) && items.length > 0) {
     productIds = [...new Set(items.map((i) => i.productId))];
@@ -174,7 +182,9 @@ export async function createPendingOrder({ user, auth, items, fromCart }) {
       fileType: product.fileType,
       fileSize: product.fileSize,
       digitalFile: {
+        fileId: product.digitalFile.fileId || null,
         storageKey: product.digitalFile.storageKey || null,
+        storageDriver: product.digitalFile.storageDriver || null,
         externalUrl: product.digitalFile.externalUrl || null,
         fileName: product.digitalFile.fileName || null,
         mimeType: product.digitalFile.mimeType || null,
@@ -184,8 +194,31 @@ export async function createPendingOrder({ user, auth, items, fromCart }) {
   }
 
   const subtotal = round2(orderItems.reduce((sum, i) => sum + i.regularPrice, 0));
-  const discountTotal = round2(orderItems.reduce((sum, i) => sum + (i.regularPrice - i.unitPrice), 0));
-  const totalAmount = round2(orderItems.reduce((sum, i) => sum + i.lineTotal, 0));
+  const productDiscountTotal = round2(orderItems.reduce((sum, i) => sum + (i.regularPrice - i.unitPrice), 0));
+  const payableBeforeCoupon = round2(orderItems.reduce((sum, i) => sum + i.lineTotal, 0));
+
+  // Coupons are validated and redeemed server-side against the DB-stored rules.
+  let couponDoc = null;
+  let normalizedCoupon = null;
+  let couponDiscount = 0;
+  if (couponCode) {
+    const applied = await validateCouponForSubtotal({
+      code: couponCode,
+      userId: user.id,
+      subtotal: payableBeforeCoupon,
+    });
+    couponDoc = applied.coupon;
+    normalizedCoupon = applied.code;
+    couponDiscount = applied.discount;
+  }
+  const discountTotal = round2(productDiscountTotal + couponDiscount);
+  const totalAmount = round2(Math.max(0, payableBeforeCoupon - couponDiscount));
+
+  // Reserve the coupon use atomically before creating the order; release it if the
+  // insert fails so a failed checkout never burns a redemption.
+  if (couponDoc) {
+    await reserveCouponUsage({ couponDoc, userId: user.id });
+  }
 
   const now = new Date();
   const orderId = await generateUniqueOrderId();
@@ -197,6 +230,8 @@ export async function createPendingOrder({ user, auth, items, fromCart }) {
     items: orderItems,
     subtotal,
     discountTotal,
+    couponCode: normalizedCoupon,
+    couponDiscount,
     totalAmount,
     currency: CURRENCY,
     status: ORDER_STATUS.PENDING,
@@ -224,6 +259,7 @@ export async function createPendingOrder({ user, auth, items, fromCart }) {
     const result = await orders.insertOne(doc);
     insertedId = result.insertedId;
   } catch (err) {
+    if (couponDoc) await releaseCouponUsage({ code: normalizedCoupon, userId: user.id });
     if (err?.code === 11000) throw ApiError.conflict('Order id collision. Please retry.', 'ORDER_ID_CONFLICT');
     throw err;
   }
@@ -253,7 +289,7 @@ export async function createPendingOrder({ user, auth, items, fromCart }) {
     title: 'Order created — awaiting payment',
     message: `Your order ${orderId} (${totalAmount.toFixed(2)} ${CURRENCY}) has been created. Complete payment to unlock downloads.`,
     link: '/dashboard/buyer/purchases',
-    meta: { orderId, totalAmount, currency: CURRENCY },
+    meta: { orderId, totalAmount, currency: CURRENCY, couponCode: normalizedCoupon, couponDiscount },
   });
   const sellerIds = [...new Set(orderItems.map((i) => i.sellerId))];
   for (const sellerId of sellerIds) {
@@ -274,7 +310,7 @@ export async function createPendingOrder({ user, auth, items, fromCart }) {
     targetId: orderId,
     title: 'Order created',
     message: `${user.name} (${user.email}) created order ${orderId} for ${totalAmount.toFixed(2)} ${CURRENCY}.`,
-    meta: { orderId, totalAmount, itemCount: orderItems.length },
+    meta: { orderId, totalAmount, itemCount: orderItems.length, couponCode: normalizedCoupon, couponDiscount },
   });
 
   return order;

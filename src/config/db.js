@@ -33,6 +33,8 @@ const INDEXES = [
   [COLLECTIONS.USER, { id: 1 }, { name: 'id_1' }],
   [COLLECTIONS.USER, { role: 1 }, { name: 'role_1' }],
   [COLLECTIONS.USER, { blocked: 1 }, { name: 'blocked_1' }],
+  [COLLECTIONS.USER, { 'following.creatorId': 1 }, { name: 'following_creatorId' }],
+  [COLLECTIONS.USER, { 'sellerVerification.status': 1 }, { name: 'sellerVerification_status' }],
   [COLLECTIONS.USER, { createdAt: -1 }, { name: 'createdAt_-1' }],
 
   // Better Auth infrastructure
@@ -85,6 +87,13 @@ const INDEXES = [
     { type: 1, 'meta.status': 1, createdAt: -1 },
     { name: 'blog_type_status_createdAt' },
   ],
+  // 8. Coupons (stored inside the notification collection, type: 'coupon')
+  [
+    COLLECTIONS.NOTIFICATION,
+    { 'meta.code': 1 },
+    { unique: true, partialFilterExpression: { type: 'coupon' }, name: 'coupon_code_unique' },
+  ],
+  [COLLECTIONS.NOTIFICATION, { type: 1, createdAt: -1 }, { name: 'notification_type_createdAt' }],
 ];
 
 /** MongoDB error codes raised when an equivalent index already exists under another name. */

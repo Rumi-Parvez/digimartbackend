@@ -13,9 +13,11 @@ import {
 import { ApiError } from '../../utils/ApiError.js';
 import { ok, paginationMeta } from '../../utils/http.js';
 import { asyncHandler } from '../../utils/http.js';
+import { env } from '../../config/env.js';
 import { effectivePrice, round2 } from '../../utils/money.js';
 import { slugify } from '../../utils/slug.js';
 import { deletePrivateFile, savePrivateFile, uploadImage } from '../../utils/storage.js';
+import { verifyFileToken } from '../../utils/supabaseStorage.js';
 import { logActivity, notifyAdmins, notifyUserById } from '../../utils/notify.js';
 import { paging } from '../../utils/validators.js';
 import {
@@ -58,6 +60,41 @@ async function uploadPreviewImages(files = []) {
   return urls;
 }
 
+function storageDriverForWrite() {
+  if (env.STORAGE_DRIVER === 'supabase') return 'supabase';
+  if (env.STORAGE_DRIVER === 's3') return 's3';
+  return 'local';
+}
+
+/**
+ * Resolve an opaque `uploadedFileId` (issued by POST /api/v1/files/upload-complete)
+ * into a private digitalFile document. The signed token is bound to the seller and
+ * only references objects under that seller's `products/{sellerId}/...` prefix.
+ */
+function resolveUploadedFileRef(uploadedFileId, sellerId) {
+  const payload = verifyFileToken(uploadedFileId);
+  if (!payload) {
+    throw ApiError.unprocessable('The uploaded file reference is invalid. Upload the file again.', 'INVALID_FILE_REFERENCE', [
+      { field: 'uploadedFileId', message: 'Invalid uploaded file reference.' },
+    ]);
+  }
+  if (payload.s !== sellerId) {
+    throw ApiError.forbidden('You can only attach files you uploaded.', 'FILE_OWNERSHIP_MISMATCH');
+  }
+  if (!String(payload.p).startsWith(`products/${sellerId}/`)) {
+    throw ApiError.forbidden('You can only attach files you uploaded.', 'FILE_OWNERSHIP_MISMATCH');
+  }
+  return {
+    fileId: uploadedFileId,
+    storageKey: payload.p,
+    storageDriver: 'supabase',
+    externalUrl: null,
+    fileName: payload.n || 'download',
+    mimeType: payload.m || 'application/octet-stream',
+    size: payload.z ?? null,
+  };
+}
+
 async function cascadeDeleteProduct(product) {
   const idHex = String(product._id);
   await col(COLLECTIONS.REVIEW).deleteMany({ productId: idHex });
@@ -66,7 +103,7 @@ async function cascadeDeleteProduct(product) {
     { $pull: { cart: { productId: idHex }, wishlist: { productId: idHex } } },
   );
   await col(COLLECTIONS.PRODUCT).deleteOne({ _id: product._id });
-  await deletePrivateFile(product.digitalFile?.storageKey);
+  await deletePrivateFile(product.digitalFile?.storageKey, product.digitalFile?.storageDriver);
 }
 
 // ---------------------------------------------------------------------------
@@ -123,7 +160,19 @@ export const getBySlug = asyncHandler(async (req, res) => {
     if (!privileged) throw ApiError.notFound('Product not found.', 'PRODUCT_NOT_FOUND');
     return ok(res, sellerProductView(product), { message: 'Product fetched (preview)' });
   }
-  return ok(res, publicProductDetail(product), { message: 'Product fetched' });
+  const seller = await col(COLLECTIONS.USER).findOne(
+    { id: product.sellerId },
+    { projection: { sellerVerified: 1, storeName: 1 } },
+  );
+  return ok(
+    res,
+    {
+      ...publicProductDetail(product),
+      sellerVerified: Boolean(seller?.sellerVerified),
+      sellerStoreName: seller?.storeName || null,
+    },
+    { message: 'Product fetched' },
+  );
 });
 
 /**
@@ -192,7 +241,8 @@ export const createSellerProduct = asyncHandler(async (req, res) => {
   const files = req.files || {};
   const digitalFile = files.digitalFile?.[0];
   const digitalFileUrl = body.digitalFileUrl || null;
-  if (!digitalFile && !digitalFileUrl) {
+  const uploadedFileId = body.uploadedFileId || null;
+  if (!digitalFile && !digitalFileUrl && !uploadedFileId) {
     throw ApiError.unprocessable('Validation failed', 'VALIDATION_ERROR', [
       { field: 'digitalFileUrl', message: 'Digital product file link or upload is required.' },
     ]);
@@ -224,16 +274,21 @@ export const createSellerProduct = asyncHandler(async (req, res) => {
   let digitalFileDoc;
   let resolvedFileSize;
 
-  if (digitalFile) {
+  if (uploadedFileId) {
+    digitalFileDoc = resolveUploadedFileRef(uploadedFileId, req.auth.userId);
+    resolvedFileSize = formatBytes(digitalFileDoc.size || 0);
+  } else if (digitalFile) {
     const ext = path.extname(digitalFile.originalname || '').slice(1).toLowerCase() || 'bin';
     try {
-      storageKey = await savePrivateFile(digitalFile.buffer, ext);
+      storageKey = await savePrivateFile(digitalFile.buffer, ext, { mimeType: digitalFile.mimetype });
     } catch (err) {
       if (err?.isApiError) throw err;
       throw ApiError.serviceUnavailable('Could not store the digital file. Please try again.', 'STORAGE_ERROR');
     }
     digitalFileDoc = {
+      fileId: null,
       storageKey,
+      storageDriver: storageDriverForWrite(),
       externalUrl: null,
       fileName: path.basename(digitalFile.originalname || `product.${ext}`).slice(0, 200),
       mimeType: digitalFile.mimetype || 'application/octet-stream',
@@ -243,7 +298,9 @@ export const createSellerProduct = asyncHandler(async (req, res) => {
   } else {
     const baseSlug = slugify(body.name);
     digitalFileDoc = {
+      fileId: null,
       storageKey: null,
+      storageDriver: null,
       externalUrl: digitalFileUrl,
       fileName: body.digitalFileName || `${baseSlug}.${body.fileType || 'zip'}`,
       mimeType: 'application/octet-stream',
@@ -281,6 +338,8 @@ export const createSellerProduct = asyncHandler(async (req, res) => {
     rejectedAt: null,
     approvedAt: null,
     archivedAt: null,
+    updates: [],
+    latestUpdateAt: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -290,7 +349,9 @@ export const createSellerProduct = asyncHandler(async (req, res) => {
     const result = await col(COLLECTIONS.PRODUCT).insertOne(doc);
     insertedId = result.insertedId;
   } catch (err) {
-    await deletePrivateFile(storageKey);
+    if (digitalFileDoc?.storageKey) {
+      await deletePrivateFile(digitalFileDoc.storageKey, digitalFileDoc.storageDriver);
+    }
     throw err;
   }
 
@@ -390,14 +451,25 @@ export const updateSellerProduct = asyncHandler(async (req, res) => {
   updates.effectivePrice = effectivePrice({ regularPrice: finalRegular, discountPrice: finalDiscount });
 
   let oldStorageKey = null;
-  if (files.digitalFile?.[0]) {
+  let oldStorageDriver = null;
+  if (body.uploadedFileId) {
+    oldStorageKey = product.digitalFile?.storageKey || null;
+    oldStorageDriver = product.digitalFile?.storageDriver || null;
+    const ref = resolveUploadedFileRef(body.uploadedFileId, req.auth.userId);
+    updates.digitalFile = ref;
+    updates.fileSize = formatBytes(ref.size || 0);
+    changed = true;
+  } else if (files.digitalFile?.[0]) {
     const file = files.digitalFile[0];
     const ext = path.extname(file.originalname || '').slice(1).toLowerCase() || 'bin';
     try {
-      const newKey = await savePrivateFile(file.buffer, ext);
+      const newKey = await savePrivateFile(file.buffer, ext, { mimeType: file.mimetype });
       oldStorageKey = product.digitalFile?.storageKey || null;
+      oldStorageDriver = product.digitalFile?.storageDriver || null;
       updates.digitalFile = {
+        fileId: null,
         storageKey: newKey,
+        storageDriver: storageDriverForWrite(),
         fileName: path.basename(file.originalname || `product.${ext}`).slice(0, 200),
         mimeType: file.mimetype || 'application/octet-stream',
         size: file.buffer.length,
@@ -410,8 +482,11 @@ export const updateSellerProduct = asyncHandler(async (req, res) => {
     }
   } else if (body.digitalFileUrl) {
     oldStorageKey = product.digitalFile?.storageKey || null;
+    oldStorageDriver = product.digitalFile?.storageDriver || null;
     updates.digitalFile = {
+      fileId: null,
       storageKey: null,
+      storageDriver: null,
       externalUrl: body.digitalFileUrl,
       fileName: body.digitalFileName || product.digitalFile?.fileName || `${slugify(body.name || product.name)}.${body.fileType || product.fileType || 'zip'}`,
       mimeType: 'application/octet-stream',
@@ -440,7 +515,7 @@ export const updateSellerProduct = asyncHandler(async (req, res) => {
   const result = await col(COLLECTIONS.PRODUCT).updateOne({ _id: product._id }, { $set: updates });
   if (result.matchedCount === 0) throw ApiError.notFound('Product not found.', 'PRODUCT_NOT_FOUND');
   if (oldStorageKey && oldStorageKey !== updates.digitalFile?.storageKey) {
-    await deletePrivateFile(oldStorageKey);
+    await deletePrivateFile(oldStorageKey, oldStorageDriver);
   }
 
   const fresh = await findProductById(req.valid.params.id);
@@ -463,6 +538,80 @@ export const updateSellerProduct = asyncHandler(async (req, res) => {
     meta: { resubmitted },
   });
   return ok(res, sellerProductView(fresh), { message: 'Product updated successfully.' });
+});
+
+/**
+ * Seller posts an update/changelog entry on an approved product. Every buyer with a
+ * verified paid order for the product is notified (and only real paid buyers).
+ */
+export const postProductUpdate = asyncHandler(async (req, res) => {
+  const product = await findSellerProduct(req.valid.params.id, req.auth.userId);
+  if (!product) throw ApiError.notFound('Product not found.', 'PRODUCT_NOT_FOUND');
+  if (product.status !== PRODUCT_STATUS.APPROVED) {
+    throw ApiError.conflict(
+      'Updates can only be posted on approved, published products.',
+      'PRODUCT_NOT_PUBLISHED',
+    );
+  }
+  const { title, message, version } = req.valid.body;
+  const now = new Date();
+  const update = {
+    id: new ObjectId().toHexString(),
+    title,
+    message,
+    version: version || null,
+    createdAt: now,
+  };
+  await col(COLLECTIONS.PRODUCT).updateOne(
+    { _id: product._id },
+    {
+      $push: { updates: { $each: [update], $position: 0, $slice: 50 } },
+      $set: { latestUpdateAt: now, updatedAt: now },
+    },
+  );
+
+  const idHex = String(product._id);
+  const paidOrders = await col(COLLECTIONS.ORDER)
+    .find(
+      {
+        status: ORDER_STATUS.PAID,
+        'payment.status': PAYMENT_STATUS.PAID,
+        'items.productId': idHex,
+      },
+      { projection: { buyerId: 1 } },
+    )
+    .toArray();
+  const buyerIds = [...new Set(paidOrders.map((o) => o.buyerId).filter(Boolean))];
+  const shortMessage = message.length > 180 ? `${message.slice(0, 177)}...` : message;
+  for (const buyerId of buyerIds) {
+    await notifyUserById(buyerId, {
+      audience: 'buyer',
+      type: NOTIFICATION_TYPES.PRODUCT_UPDATE,
+      title: `Update on "${product.name}"`,
+      message: `${title}${version ? ` (v${version})` : ''} — ${shortMessage}`,
+      link: `/products/${product.slug}`,
+      meta: { productId: idHex, slug: product.slug, updateId: update.id, version: version || null },
+    });
+  }
+
+  await logActivity({
+    actor: req.auth,
+    action: 'product.update_posted',
+    targetType: 'product',
+    targetId: product._id,
+    title: 'Product update posted',
+    message: `${req.auth.name} posted an update on "${product.name}" (${buyerIds.length} buyer(s) notified).`,
+    meta: { productId: idHex, updateId: update.id, notifiedBuyers: buyerIds.length },
+  });
+
+  return ok(
+    res,
+    {
+      update: { ...update, createdAt: update.createdAt.toISOString() },
+      notifiedBuyers: buyerIds.length,
+    },
+    { status: 201, message: `Update published. ${buyerIds.length} buyer(s) notified.` },
+  );
 });
 
 export const deleteSellerProduct = asyncHandler(async (req, res) => {
@@ -562,6 +711,21 @@ export const approveProduct = asyncHandler(async (req, res) => {
     link: '/dashboard/seller/products',
     meta: { productId: String(product._id) },
   });
+  // Notify followers of this creator about the newly published product.
+  const followers = await col(COLLECTIONS.USER)
+    .find({ 'following.creatorId': product.sellerId, blocked: { $ne: true } }, { projection: { id: 1 } })
+    .limit(500)
+    .toArray();
+  for (const follower of followers) {
+    await notifyUserById(follower.id, {
+      audience: 'buyer',
+      type: NOTIFICATION_TYPES.CREATOR_NEW_PRODUCT,
+      title: 'New product from a creator you follow',
+      message: `${product.sellerName || 'A creator you follow'} published "${product.name}".`,
+      link: `/products/${product.slug}`,
+      meta: { productId: String(product._id), sellerId: product.sellerId, slug: product.slug },
+    });
+  }
   await logActivity({
     actor: req.auth,
     action: 'product.approved',

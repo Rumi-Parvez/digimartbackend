@@ -37,6 +37,7 @@ export async function ensureUserDefaults(user) {
   if (typeof user.blocked !== 'boolean') updates.blocked = false;
   if (!Array.isArray(user.cart)) updates.cart = [];
   if (!Array.isArray(user.wishlist)) updates.wishlist = [];
+  if (!Array.isArray(user.following)) updates.following = [];
   if (Object.keys(updates).length === 0) return user;
   updates.updatedAt = new Date();
   await col(COLLECTIONS.USER).updateOne({ _id: user._id }, { $set: updates });
@@ -90,6 +91,9 @@ export function selfUser(user, extra = {}) {
     bio: user.bio || null,
     storeName: user.storeName || null,
     storeDescription: user.storeDescription || null,
+    sellerVerified: Boolean(user.sellerVerified),
+    sellerVerificationStatus: user.sellerVerification?.status || null,
+    followingCount: Array.isArray(user.following) ? user.following.length : 0,
     blocked: Boolean(user.blocked),
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
@@ -106,6 +110,7 @@ export function adminUserView(user) {
     image: user.image || null,
     role: user.role || ROLES.BUYER,
     blocked: Boolean(user.blocked),
+    sellerVerified: Boolean(user.sellerVerified),
     phone: user.phone || null,
     bio: user.bio || null,
     storeName: user.storeName || null,

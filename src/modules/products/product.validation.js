@@ -56,6 +56,7 @@ export const createProductBodySchema = z
     ...productBodyBase,
     thumbnail: urlField.optional(),
     previewImages: urlList,
+    uploadedFileId: z.string().trim().min(20).max(4000).optional(),
     digitalFileUrl: urlField.optional(),
     digitalFileName: z.string().trim().min(1).max(200).optional(),
     fileSize: z.string().trim().min(1).max(40).optional(),
@@ -74,6 +75,7 @@ export const updateProductBodySchema = z
     fileType: productBodyBase.fileType.optional(),
     thumbnail: urlField.optional(),
     previewImages: urlList,
+    uploadedFileId: z.string().trim().min(20).max(4000).optional(),
     digitalFileUrl: urlField.optional(),
     digitalFileName: z.string().trim().min(1).max(200).optional(),
     fileSize: z.string().trim().min(1).max(40).optional(),
@@ -133,5 +135,13 @@ export const adminListQuerySchema = z.object({
 export const rejectProductBodySchema = z
   .object({
     reason: z.string().trim().min(3, 'Rejection reason must be at least 3 characters').max(500),
+  })
+  .strict();
+
+export const productUpdateBodySchema = z
+  .object({
+    title: z.string().trim().min(3, 'Update title must be at least 3 characters').max(120),
+    message: z.string().trim().min(5, 'Update message must be at least 5 characters').max(2000),
+    version: z.string().trim().min(1).max(30).optional(),
   })
   .strict();

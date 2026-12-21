@@ -68,13 +68,23 @@ const schema = z.object({
   CORS_ORIGINS: trimmed(z.string().default('http://localhost:3000')),
   API_PUBLIC_URL: optionalHttpUrl,
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'silent']).default('info'),
-  STORAGE_DRIVER: trimmed(z.enum(['local', 's3']).optional()),
+  STORAGE_DRIVER: trimmed(z.enum(['local', 's3', 'supabase']).optional()),
   S3_ENDPOINT: trimmed(z.string().optional()),
   S3_REGION: trimmed(z.string().optional()),
   S3_BUCKET: trimmed(z.string().optional()),
   S3_ACCESS_KEY_ID: trimmed(z.string().optional()),
   S3_SECRET_ACCESS_KEY: trimmed(z.string().optional()),
   S3_FORCE_PATH_STYLE: boolish(false),
+
+  // Supabase private storage (secret key is server-side only — never expose to the browser).
+  SUPABASE_URL: trimmed(z.string().url().optional().or(z.literal(''))),
+  SUPABASE_SECRET_KEY: trimmed(z.string().optional()),
+  SUPABASE_SERVICE_ROLE_KEY: trimmed(z.string().optional()),
+  SUPABASE_STORAGE_BUCKET: trimmed(z.string().min(1).default('digimart-private-files')),
+  SUPABASE_MAX_FILE_MB: z.coerce.number().min(1).max(500).default(50),
+  SUPABASE_SIGNED_UPLOAD_TTL_SECONDS: z.coerce.number().int().min(30).max(900).default(120),
+  SUPABASE_SIGNED_DOWNLOAD_TTL_SECONDS: z.coerce.number().int().min(30).max(900).default(120),
+
   IMGBB_API_KEY: trimmed(z.string().optional()),
   MAX_DIGITAL_FILE_MB: z.coerce.number().min(1).max(1024).default(100),
   MAX_IMAGE_MB: z.coerce.number().min(1).max(25).default(5),
@@ -85,6 +95,33 @@ const schema = z.object({
   STRIPE_PUBLISHABLE_KEY: trimmed(z.string().optional().default('')),
   STRIPE_WEBHOOK_SECRET: trimmed(z.string().optional().default('')),
   FRONTEND_URL: optionalHttpUrl,
+
+  // ---------------------------------------------------------------------------
+  // DigiMart Intelligence — Google AI assistant configuration
+  // ---------------------------------------------------------------------------
+  GOOGLE_AI_API_KEY: trimmed(z.string().optional().default('')),
+  AI_ENABLED: boolish(true),
+  AI_PRIMARY_PROVIDER: trimmed(z.string().min(1).default('google')),
+  AI_PRIMARY_MODEL: trimmed(z.string().min(1).default('gemini-3.5-flash-lite')),
+  AI_FALLBACK_ENABLED: boolish(true),
+  AI_FALLBACK_PROVIDER: trimmed(z.string().min(1).default('google')),
+  AI_FALLBACK_MODEL: trimmed(z.string().min(1).default('gemini-3.5-flash')),
+  AI_IMAGE_MODEL: trimmed(z.string().min(1).default('gemini-nano-banana-3')),
+  AI_IMAGE_REQUEST_TIMEOUT: z.coerce.number().int().min(1000).max(180000).default(90000),
+  AI_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.4),
+  AI_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(64).max(32768).default(2048),
+  AI_REQUEST_TIMEOUT: z.coerce.number().int().min(1000).max(120000).default(30000),
+  AI_MAX_RETRIES: z.coerce.number().int().min(0).max(3).default(1),
+  AI_STREAMING_ENABLED: boolish(true),
+  AI_WEB_SEARCH_ENABLED: boolish(true),
+  AI_KNOWLEDGE_ENABLED: boolish(true),
+  AI_RAG_ENABLED: boolish(true),
+  AI_MAX_HISTORY_MESSAGES: z.coerce.number().int().min(1).max(50).default(15),
+  AI_MAX_MESSAGE_LENGTH: z.coerce.number().int().min(100).max(20000).default(5000),
+  AI_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(60000),
+  AI_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().min(1).default(20),
+  AI_VECTOR_SEARCH_ENABLED: boolish(false),
+  AI_EMBEDDING_MODEL: trimmed(z.string().optional().default('')),
 
   // Injected automatically by the Vercel platform.
   VERCEL: trimmed(z.string().optional()),
@@ -112,6 +149,10 @@ const s3Configured = Boolean(
     raw.S3_BUCKET &&
     raw.S3_ACCESS_KEY_ID &&
     raw.S3_SECRET_ACCESS_KEY,
+);
+const supabaseSecretKey = (raw.SUPABASE_SECRET_KEY || raw.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+const supabaseConfigured = Boolean(
+  raw.SUPABASE_URL && supabaseSecretKey && raw.SUPABASE_STORAGE_BUCKET,
 );
 
 /** Stable deployment origin provided by Vercel (no scheme), e.g. `my-api.vercel.app`. */
@@ -198,7 +239,9 @@ export const env = Object.freeze({
   CORS_ORIGINS: corsOrigins,
   API_PUBLIC_URL: apiPublicUrl,
   LOG_LEVEL: raw.LOG_LEVEL,
-  STORAGE_DRIVER: raw.STORAGE_DRIVER || (s3Configured ? 's3' : 'local'),
+  STORAGE_DRIVER:
+    raw.STORAGE_DRIVER ||
+    (s3Configured ? 's3' : supabaseConfigured ? 'supabase' : 'local'),
   S3: {
     endpoint: raw.S3_ENDPOINT,
     region: raw.S3_REGION || 'auto',
@@ -208,6 +251,15 @@ export const env = Object.freeze({
     forcePathStyle: raw.S3_FORCE_PATH_STYLE,
   },
   S3_CONFIGURED: s3Configured,
+  SUPABASE: {
+    url: (raw.SUPABASE_URL || '').replace(/\/+$/, ''),
+    secretKey: supabaseSecretKey,
+    bucket: raw.SUPABASE_STORAGE_BUCKET,
+    maxFileMb: raw.SUPABASE_MAX_FILE_MB,
+    uploadTtlSeconds: raw.SUPABASE_SIGNED_UPLOAD_TTL_SECONDS,
+    downloadTtlSeconds: raw.SUPABASE_SIGNED_DOWNLOAD_TTL_SECONDS,
+  },
+  SUPABASE_CONFIGURED: supabaseConfigured,
   IMGBB_API_KEY: raw.IMGBB_API_KEY || '',
   MAX_DIGITAL_FILE_MB: raw.MAX_DIGITAL_FILE_MB,
   MAX_IMAGE_MB: raw.MAX_IMAGE_MB,
@@ -219,4 +271,30 @@ export const env = Object.freeze({
   STRIPE_WEBHOOK_SECRET: raw.STRIPE_WEBHOOK_SECRET,
   STRIPE_ENABLED: Boolean(raw.STRIPE_SECRET_KEY),
   FRONTEND_URL: frontendUrl,
+  AI: {
+    enabled: raw.AI_ENABLED,
+    apiKey: raw.GOOGLE_AI_API_KEY || '',
+    hasApiKey: Boolean(raw.GOOGLE_AI_API_KEY),
+    primaryProvider: raw.AI_PRIMARY_PROVIDER.toLowerCase(),
+    primaryModel: raw.AI_PRIMARY_MODEL,
+    fallbackEnabled: raw.AI_FALLBACK_ENABLED,
+    fallbackProvider: raw.AI_FALLBACK_PROVIDER.toLowerCase(),
+    fallbackModel: raw.AI_FALLBACK_MODEL,
+    imageModel: raw.AI_IMAGE_MODEL,
+    imageRequestTimeoutMs: raw.AI_IMAGE_REQUEST_TIMEOUT,
+    temperature: raw.AI_TEMPERATURE,
+    maxOutputTokens: raw.AI_MAX_OUTPUT_TOKENS,
+    requestTimeoutMs: raw.AI_REQUEST_TIMEOUT,
+    maxRetries: raw.AI_MAX_RETRIES,
+    streamingEnabled: raw.AI_STREAMING_ENABLED,
+    webSearchEnabled: raw.AI_WEB_SEARCH_ENABLED,
+    knowledgeEnabled: raw.AI_KNOWLEDGE_ENABLED,
+    ragEnabled: raw.AI_RAG_ENABLED,
+    maxHistoryMessages: raw.AI_MAX_HISTORY_MESSAGES,
+    maxMessageLength: raw.AI_MAX_MESSAGE_LENGTH,
+    rateLimitWindowMs: raw.AI_RATE_LIMIT_WINDOW_MS,
+    rateLimitMaxRequests: raw.AI_RATE_LIMIT_MAX_REQUESTS,
+    vectorSearchEnabled: raw.AI_VECTOR_SEARCH_ENABLED,
+    embeddingModel: raw.AI_EMBEDDING_MODEL || '',
+  },
 });

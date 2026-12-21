@@ -63,8 +63,13 @@ Validated at boot with Zod — the process exits if required values are missing.
 | `FRONTEND_URL` | no | first CORS origin | Frontend origin used for Stripe success/cancel redirects |
 | `AUTH_COOKIE_PREFIX` | no | `better-auth` | Cookie names: `better-auth.session_token`, `__Secure-better-auth.session_token` |
 | `LOG_LEVEL` | no | `info` | pino level (`silent` in tests) |
-| `STORAGE_DRIVER` | no | `local` | `local` (private disk storage) or `s3` |
+| `STORAGE_DRIVER` | no | `local` | `local` (private disk storage), `s3` (S3-compatible private bucket) or `supabase` (private Supabase Storage bucket) |
 | `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_FORCE_PATH_STYLE` | if `s3` | — | Any S3-compatible private bucket |
+| `SUPABASE_URL`, `SUPABASE_SECRET_KEY` (or `SUPABASE_SERVICE_ROLE_KEY`) | if `supabase` | — | Project URL + server-side secret key. Never expose in the frontend |
+| `SUPABASE_STORAGE_BUCKET` | no | `digimart-private-files` | Private bucket name (created/verified by `npm run storage:setup`) |
+| `SUPABASE_MAX_FILE_MB` | no | `50` | Max digital file size for the Supabase flow (1–500) |
+| `SUPABASE_SIGNED_UPLOAD_TTL_SECONDS` | no | `120` | Signed upload URL lifetime (30–900s) |
+| `SUPABASE_SIGNED_DOWNLOAD_TTL_SECONDS` | no | `120` | Signed download URL lifetime (30–900s, capped at 300s) |
 | `IMGBB_API_KEY` | no | — | When absent, public images are stored under `storage/uploads` and served at `/api/v1/uploads/<file>` |
 | `MAX_DIGITAL_FILE_MB` | no | `100` | Max digital product file size |
 | `MAX_IMAGE_MB` | no | `5` | Max public image upload size |
@@ -74,6 +79,12 @@ Validated at boot with Zod — the process exits if required values are missing.
 | `STRIPE_SECRET_KEY` | no | — | Enables hosted Stripe Checkout (`/api/v1/payments/*`) |
 | `STRIPE_PUBLISHABLE_KEY` | no | — | Optional, exposed through `GET /api/v1/payments/config` |
 | `STRIPE_WEBHOOK_SECRET` | no | — | Verifies `Stripe-Signature` on `POST /api/v1/payments/webhook` |
+| `GOOGLE_AI_API_KEY` | for AI chat | — | Google AI Studio key; backend only, never expose as a frontend `NEXT_PUBLIC_*` variable |
+| `AI_PRIMARY_MODEL` / `AI_FALLBACK_MODEL` | no | `gemini-helium` / `gemini-4-neon` | Gemini Interactions API model IDs |
+| `AI_WEB_SEARCH_ENABLED` | no | `true` | Enables Google Search grounding and source citations (subject to Google API availability/usage limits) |
+| `AI_STREAMING_ENABLED` | no | `true` | Enables the authenticated chat UI's server-sent event response stream |
+| `AI_IMAGE_MODEL` | no | `gemini-nano-banana-3` | Interactions API image-generation model |
+| `AI_IMAGE_REQUEST_TIMEOUT` | no | `90000` | Image-generation timeout in milliseconds |
 
 Values are trimmed and unquoted automatically, and bare hosts (`my-api.vercel.app`) are normalised to `https://…`, so pasting a URL without a scheme no longer crashes every request at boot.
 
@@ -97,7 +108,8 @@ the API without binding a port. No build command, output directory, or `vercel.j
 | `CORS_ORIGINS` | Comma-separated exact frontend origins, without trailing slashes (wildcards allowed for previews) |
 | `FRONTEND_URL` | Deployed frontend origin used by Stripe redirect URLs |
 | `API_PUBLIC_URL` | Optional — derived from `VERCEL_PROJECT_PRODUCTION_URL` when omitted. Set it if you use a custom domain and signed download URLs should use it |
-| `STORAGE_DRIVER=s3` + `S3_*` | Private bucket for digital product files |
+| `STORAGE_DRIVER=supabase` + `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `SUPABASE_STORAGE_BUCKET` | Private Supabase Storage bucket for digital product files (run `npm run storage:setup` once) |
+| `STORAGE_DRIVER=s3` + `S3_*` | Alternative: S3-compatible private bucket for digital product files |
 | `IMGBB_API_KEY` | Public image hosting |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Stripe Checkout + webhook verification |
 
@@ -121,9 +133,10 @@ Set `NEXT_PUBLIC_API_URL` in the frontend deployment to `<API_PUBLIC_URL>/api/v1
   (`application/json` and `application/*+json`). Set `STRIPE_SECRET_KEY` and the matching
   `STRIPE_WEBHOOK_SECRET`, then point the Stripe endpoint at the deployed URL.
 - **Uploads:** Vercel's filesystem is read-only except `/tmp`, and `/tmp` is temporary and per-instance.
-  Configure `STORAGE_DRIVER=s3` + `S3_*` for private digital files and `IMGBB_API_KEY` for public images.
-  The local driver still works for development. Vercel's 4.5 MB request-body limit also applies to multipart
-  uploads before the API's configured limits; use direct-to-object-storage uploads for larger files.
+  Configure `STORAGE_DRIVER=supabase` + `SUPABASE_*` (or `STORAGE_DRIVER=s3` + `S3_*`) for private digital
+  files and `IMGBB_API_KEY` for public images. The local driver still works for development. Vercel's
+  4.5 MB request-body limit applies to multipart uploads, which is why sellers and admins upload digital
+  files **directly to Supabase** using a short-lived signed upload URL (`/api/v1/files/upload-url`).
 - **Socket.IO:** Vercel Functions cannot keep persistent WebSocket connections, so Socket.IO is disabled on
   Vercel (`initSocket` becomes a no-op). All notification and activity data remains available through the
   REST endpoints. Run the long-running `src/server.js` process (or a separate Socket.IO host) if live pushes
@@ -142,7 +155,7 @@ Set `NEXT_PUBLIC_API_URL` in the frontend deployment to `<API_PUBLIC_URL>/api/v1
 | `401 INVALID_SESSION` for every user | `BETTER_AUTH_SECRET` differs from the frontend (or has whitespace) | Copy the exact secret; values are trimmed automatically, but both apps must match |
 | Browser shows a CORS error | Frontend origin not in `CORS_ORIGINS` | Add the exact frontend origin (no trailing slash) or a `https://app-*.vercel.app` pattern |
 | Webhook returns `INVALID_WEBHOOK_SIGNATURE` | Wrong `STRIPE_WEBHOOK_SECRET` or a proxy rewrote the body | Copy the signing secret from the Stripe endpoint; keep the raw-body parser before `express.json()` |
-| Uploaded files 404 for other users | Local storage on ephemeral serverless disk | Use `STORAGE_DRIVER=s3` and `IMGBB_API_KEY` |
+| Uploaded files 404 for other users | Local storage on ephemeral serverless disk | Use `STORAGE_DRIVER=supabase` and `IMGBB_API_KEY` (or `STORAGE_DRIVER=s3`) |
 
 ### Local verification
 
@@ -160,6 +173,8 @@ npx vercel dev         # optional: run through the Vercel CLI runtime
 | `npm start` | Start the server |
 | `npm test` | Integration tests (`node --test --test-concurrency=1 "tests/**/*.test.js"`) |
 | `npm run seed:admin -- <email>` | Promote a registered user to `admin` |
+| `npm run storage:setup` | Create/verify the private Supabase bucket (`public=false`, 50 MB limit) |
+| `npm run seed:demo` | Seed demo data (development only) |
 
 ## Project structure
 
@@ -182,22 +197,28 @@ src/
     auth.service.js       Better Auth session resolution, user defaults, safe user views
   sockets/
     index.js              Socket.IO with Better Auth cookie handshake, rooms user:<id> and admin
-  utils/                  ApiError, http helpers, validators, tokens, money, slug, storage, notify, logger
+  utils/                  ApiError, http helpers, validators, tokens, money, slug, storage, supabaseStorage, notify, logger
   modules/
     auth/                 GET /auth/me, /auth/session
     users/                profile + public seller profile
     uploads/              image upload endpoint
+    files/                private Supabase upload flow + entitlement-checked downloads (seller + admin)
     sellerApplications/   buyer applications + admin approval workflow
-    products/             public catalog, seller CRUD, admin moderation
+    products/             public catalog, seller CRUD (+ product updates), admin moderation
     cart/                 embedded cart (buyer)
     wishlist/             embedded wishlist (any authenticated user)
-    orders/               checkout, cancel, paid downloads, signed file streaming, admin orders/payments
+    coupons/              admin coupon CRUD + cart coupon validation (stored in notification)
+    creators/             follow/unfollow creators + followers list
+    verification/         seller verification submission + admin review
+    orders/               checkout (coupons), cancel, paid downloads, signed file streaming, admin orders/payments
     reviews/              purchase-verified reviews + admin moderation
+    blogs/                blog articles (stored in notification, type blog_post)
+    ai/                   DigiMart Intelligence chat, history, feedback, admin analytics
     dashboard/            buyer / seller / admin aggregation analytics
     admin/                overview, user management, activity log
     notifications/        user notification feed
     public/               home, categories, file-types
-  scripts/seed-admin.js   promote a registered user to admin
+  scripts/                seed-admin.js, seed-demo.js, ensure-supabase-bucket.js
 tests/                    Node test runner + supertest integration suite
 storage/                  runtime files (git-ignored): private/ digital files, uploads/ public images
 ```
@@ -217,10 +238,26 @@ storage/                  runtime files (git-ignored): private/ digital files, u
   paid orders increment product `totalSales`, allow downloads, count toward seller/admin revenue and
   unlock reviews.
 - **Commission:** 10% platform commission, 90% seller net, computed from paid orders only (`utils/money.js`).
-- **Digital files are private:** stored under `storage/private` (git-ignored) or a private S3 bucket.
-  Storage keys are never serialized. Buyers of paid orders receive a signed URL valid for ≤ 5 minutes;
-  local files are streamed by `GET /api/v1/downloads/file?token=...` and every access is recorded.
-- **AI features (Phase 09) are deferred** and not registered.
+- **Digital files are private:** stored in a private Supabase Storage bucket (`STORAGE_DRIVER=supabase`),
+  a private S3 bucket, or `storage/private` locally. Sellers **and admins** use the signed upload flow:
+  `GET /api/v1/files/upload-config` → `POST /api/v1/files/upload-url` → direct `PUT` to Supabase →
+  `POST /api/v1/files/upload-complete` (backend verifies size/type) → `uploadedFileId` on product create or
+  update. Object keys are `products/{userId}/{productId}/{uniqueFileId}`. Storage keys and file ids are
+  never serialized. Buyers of paid orders (or the product owner/admin) receive a short-lived signed URL
+  (default 120s) via `GET /api/v1/files/:fileId/download` or the legacy order download endpoint; every
+  access is recorded.
+- **AI assistant (DigiMart Intelligence):** `POST /api/v1/ai/chat` answers storefront questions grounded
+  in live product/marketplace data, with conversation history, feedback, and admin analytics routes under
+  `/api/v1/admin/ai/*`. The provider is server-configured; when no provider key is configured the route
+  returns a clear unavailable response instead of faking answers. Set `GOOGLE_AI_API_KEY` in the backend
+  environment to enable real responses; the Google GenAI SDK Interactions API uses Gemini Helium/Neon,
+  Google Search grounding for current web knowledge, and `store=false` for requests. Chat streams at
+  `/api/v1/ai/chat/stream`; authenticated users can generate temporary, non-persisted images at
+  `/api/v1/ai/images`.
+- **Optional marketplace features:** coupons are stored in `notification` (`type: 'coupon'`),
+  product updates are stored on the `product` document (`updates[]`), creator follows live in
+  `user.following[]`, seller verification in `user.sellerVerification`, and wishlist in `user.wishlist[]` —
+  keeping the six-collection rule.
 - **Moderation:** seller product submissions start `pending`; material edits to non-pending products reset
   them to `pending`; rejected products store a reason and can be resubmitted. Deleting a product with paid
   sales archives it instead of deleting it (admin delete cascades).

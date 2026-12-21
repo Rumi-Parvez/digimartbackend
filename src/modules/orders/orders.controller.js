@@ -18,18 +18,20 @@ import {
   createPendingOrder,
   paymentView,
 } from './orders.service.js';
+import { releaseCouponUsage } from '../coupons/coupons.service.js';
 
 // ---------------------------------------------------------------------------
 // Buyer
 // ---------------------------------------------------------------------------
 
 export const createOrder = asyncHandler(async (req, res) => {
-  const { items, fromCart } = req.valid.body;
+  const { items, fromCart, couponCode } = req.valid.body;
   const order = await createPendingOrder({
     user: req.userDoc,
     auth: req.auth,
     items,
     fromCart: Boolean(fromCart),
+    couponCode,
   });
   return ok(res, buyerOrderView(order), {
     status: 201,
@@ -83,6 +85,9 @@ export const cancelOrder = asyncHandler(async (req, res) => {
       },
     },
   );
+  if (order.couponCode) {
+    await releaseCouponUsage({ code: order.couponCode, userId: order.buyerId });
+  }
   await notifyUserById(req.auth.userId, {
     audience: 'buyer',
     type: NOTIFICATION_TYPES.ORDER_CANCELLED,
@@ -179,6 +184,7 @@ export const downloadOrderItem = asyncHandler(async (req, res) => {
         orderId,
         productId,
         buyerId: req.auth.userId,
+        driver: item.digitalFile?.storageDriver || undefined,
         expiresIn: env.DOWNLOAD_URL_TTL_SECONDS,
       })
     : {
