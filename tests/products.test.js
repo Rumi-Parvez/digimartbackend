@@ -100,9 +100,15 @@ test('products: seller submission, admin moderation and public catalog lifecycle
   assert.equal(approved.body.data.status, 'approved');
   assert.ok(approved.body.data.approvedAt);
 
-  const approveAgain = await request(app).patch(`/api/v1/admin/products/${product.id}/approve`).set('Cookie', admin.cookie);
-  assert.equal(approveAgain.status, 409);
-  assert.equal(approveAgain.body.code, 'ALREADY_APPROVED');
+  const togglePending = await request(app).patch(`/api/v1/admin/products/${product.id}/approve`).set('Cookie', admin.cookie);
+  assert.equal(togglePending.status, 200);
+  assert.equal(togglePending.body.data.status, 'pending');
+  assert.equal(togglePending.body.data.approvedAt, null);
+
+  const reApproved = await request(app).patch(`/api/v1/admin/products/${product.id}/approve`).set('Cookie', admin.cookie);
+  assert.equal(reApproved.status, 200);
+  assert.equal(reApproved.body.data.status, 'approved');
+  assert.ok(reApproved.body.data.approvedAt);
 
   // Public catalog now exposes it (without private files)
   const publicList = await request(app).get('/api/v1/products?search=aurora&category=Website%20Templates&minPrice=30&maxPrice=40&sort=price_asc');
@@ -238,14 +244,23 @@ test('products: validation, media uploads and pricing rules', async () => {
     .attach('previewFiles', PNG, { filename: 'p2.png', contentType: 'image/png' });
   const uploaded = await req;
   assert.equal(uploaded.status, 201, JSON.stringify(uploaded.body));
-  assert.equal(uploaded.body.data.thumbnail.startsWith('http://localhost:5000/api/v1/uploads/'), true);
+  const thumbUrl = uploaded.body.data.thumbnail;
+  const isLocalThumb = thumbUrl.startsWith('http://localhost:5000/api/v1/uploads/');
+  const isSupabaseThumb = thumbUrl.includes('/storage/v1/object/public/digimart-public-images/');
+  assert.equal(isLocalThumb || isSupabaseThumb, true, thumbUrl);
   assert.equal(uploaded.body.data.previewImages.length, 2);
   assert.deepEqual(uploaded.body.data.tags, ['ui', 'kit', 'uploaded']);
   // Thumbnail is publicly served
-  const thumbPath = new URL(uploaded.body.data.thumbnail).pathname;
-  const thumbRes = await request(app).get(thumbPath);
-  assert.equal(thumbRes.status, 200);
-  assert.equal(thumbRes.headers['content-type'], 'image/png');
+  if (isLocalThumb) {
+    const thumbPath = new URL(thumbUrl).pathname;
+    const thumbRes = await request(app).get(thumbPath);
+    assert.equal(thumbRes.status, 200);
+    assert.equal(thumbRes.headers['content-type'], 'image/png');
+  } else {
+    const thumbRes = await fetch(thumbUrl);
+    assert.equal(thumbRes.status, 200);
+    assert.match(thumbRes.headers.get('content-type') || '', /image\/png/);
+  }
 
   await request(app).patch(`/api/v1/admin/products/${uploaded.body.data.id}/approve`).set('Cookie', admin.cookie);
 
@@ -404,11 +419,20 @@ test('uploads: authenticated image upload, type validation and static serving', 
     .set('Cookie', buyer.cookie)
     .attach('image', PNG, { filename: 'avatar.png', contentType: 'image/png' });
   assert.equal(ok.status, 201, JSON.stringify(ok.body));
-  assert.ok(ok.body.data.url.startsWith('http://localhost:5000/api/v1/uploads/'));
-  const served = await request(app).get(new URL(ok.body.data.url).pathname);
-  assert.equal(served.status, 200);
-  assert.equal(served.headers['content-type'], 'image/png');
-  assert.ok(served.body.length > 0);
+  const uploadedImageUrl = ok.body.data.url;
+  const isLocalImage = uploadedImageUrl.startsWith('http://localhost:5000/api/v1/uploads/');
+  const isSupabaseImage = uploadedImageUrl.includes('/storage/v1/object/public/digimart-public-images/');
+  assert.ok(isLocalImage || isSupabaseImage, uploadedImageUrl);
+  if (isLocalImage) {
+    const served = await request(app).get(new URL(uploadedImageUrl).pathname);
+    assert.equal(served.status, 200);
+    assert.equal(served.headers['content-type'], 'image/png');
+    assert.ok(served.body.length > 0);
+  } else {
+    const served = await fetch(uploadedImageUrl);
+    assert.equal(served.status, 200);
+    assert.match(served.headers.get('content-type') || '', /image\/png/);
+  }
 
   // Unsupported product upload field is rejected
   const seller = await makeActor(boot, { name: 'Field Seller', role: 'seller' });

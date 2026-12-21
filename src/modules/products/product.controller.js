@@ -311,6 +311,7 @@ export const createSellerProduct = asyncHandler(async (req, res) => {
 
   const now = new Date();
   const seller = req.userDoc;
+  const isAdminCreator = req.auth.role === 'admin';
   const doc = {
     name: body.name,
     slug: slugify(body.name),
@@ -333,10 +334,10 @@ export const createSellerProduct = asyncHandler(async (req, res) => {
     rating: 0,
     reviewCount: 0,
     totalSales: 0,
-    status: PRODUCT_STATUS.PENDING,
+    status: isAdminCreator ? PRODUCT_STATUS.APPROVED : PRODUCT_STATUS.PENDING,
     rejectionReason: null,
     rejectedAt: null,
-    approvedAt: null,
+    approvedAt: isAdminCreator ? now : null,
     archivedAt: null,
     updates: [],
     latestUpdateAt: null,
@@ -355,25 +356,31 @@ export const createSellerProduct = asyncHandler(async (req, res) => {
     throw err;
   }
 
-  await notifyAdmins({
-    type: NOTIFICATION_TYPES.PRODUCT_SUBMITTED,
-    title: 'New product submitted',
-    message: `${seller.name} submitted "${doc.name}" for review.`,
-    link: '/dashboard/admin/products',
-    meta: { productId: String(insertedId), sellerId: req.auth.userId },
-  });
+  if (!isAdminCreator) {
+    await notifyAdmins({
+      type: NOTIFICATION_TYPES.PRODUCT_SUBMITTED,
+      title: 'New product submitted',
+      message: `${seller.name} submitted "${doc.name}" for review.`,
+      link: '/dashboard/admin/products',
+      meta: { productId: String(insertedId), sellerId: req.auth.userId },
+    });
+  }
   await logActivity({
     actor: req.auth,
-    action: 'product.submitted',
+    action: isAdminCreator ? 'product.approved' : 'product.submitted',
     targetType: 'product',
     targetId: insertedId,
-    title: 'Product submitted for review',
-    message: `${seller.name} submitted "${doc.name}".`,
+    title: isAdminCreator ? 'Product created & approved' : 'Product submitted for review',
+    message: isAdminCreator
+      ? `${seller.name} created and published "${doc.name}".`
+      : `${seller.name} submitted "${doc.name}".`,
   });
 
   return ok(res, sellerProductView({ ...doc, _id: insertedId }), {
     status: 201,
-    message: 'Product submitted for admin approval.',
+    message: isAdminCreator
+      ? 'Product created and approved.'
+      : 'Product submitted for admin approval.',
   });
 });
 
@@ -684,13 +691,34 @@ async function loadProductForAdmin(id) {
 
 export const approveProduct = asyncHandler(async (req, res) => {
   const product = await loadProductForAdmin(req.valid.params.id);
-  if (product.status === PRODUCT_STATUS.APPROVED) {
-    throw ApiError.conflict('This product is already approved.', 'ALREADY_APPROVED');
-  }
   if (product.status === PRODUCT_STATUS.ARCHIVED) {
     throw ApiError.conflict('Archived products cannot be approved.', 'INVALID_PRODUCT_STATE');
   }
   const now = new Date();
+  // Pressing Approve on an already-approved product toggles it back to pending.
+  if (product.status === PRODUCT_STATUS.APPROVED) {
+    await col(COLLECTIONS.PRODUCT).updateOne(
+      { _id: product._id },
+      {
+        $set: {
+          status: PRODUCT_STATUS.PENDING,
+          approvedAt: null,
+          updatedAt: now,
+        },
+      },
+    );
+    await logActivity({
+      actor: req.auth,
+      action: 'product.set_pending',
+      targetType: 'product',
+      targetId: product._id,
+      title: 'Product moved to pending',
+      message: `${req.auth.name} moved "${product.name}" back to pending review.`,
+      meta: { sellerId: product.sellerId },
+    });
+    const fresh = await findProductById(req.valid.params.id);
+    return ok(res, adminProductView(fresh), { message: 'Product moved back to pending.' });
+  }
   await col(COLLECTIONS.PRODUCT).updateOne(
     { _id: product._id },
     {
