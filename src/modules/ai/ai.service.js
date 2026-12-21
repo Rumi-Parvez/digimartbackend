@@ -231,9 +231,53 @@ export async function chat({
       toolsUsed,
     });
 
+    const toolLinks = [];
+    for (const r of toolResults) {
+      if (!r?.ok || !r.data) continue;
+      if (r.tool === 'searchProducts') {
+        if (typeof r.data.exploreUrl === 'string') {
+          toolLinks.push({
+            title: `Browse matching products (${r.data.total ?? r.data.count ?? 0})`,
+            link: r.data.exploreUrl,
+            category: 'catalog',
+          });
+        }
+        for (const p of Array.isArray(r.data.products) ? r.data.products.slice(0, 3) : []) {
+          if (typeof p?.url === 'string' && p.name) {
+            toolLinks.push({ title: p.name, link: p.url, category: 'catalog' });
+          }
+        }
+      } else if (r.tool === 'getMyOrders' || r.tool === 'getMyPurchases') {
+        toolLinks.push({ title: 'My Purchases', link: '/dashboard/buyer/purchases', category: 'guide' });
+      } else if (r.tool === 'getMyDownloads') {
+        toolLinks.push({ title: 'My Downloads', link: '/dashboard/buyer/downloads', category: 'guide' });
+      } else if (r.tool === 'getMyWishlist') {
+        toolLinks.push({ title: 'My Wishlist', link: '/dashboard/buyer/saved', category: 'guide' });
+      } else if (r.tool === 'getMyCart') {
+        toolLinks.push({ title: 'View Cart', link: '/cart', category: 'guide' });
+      } else if (r.tool === 'getMyProducts') {
+        toolLinks.push({ title: 'My Products', link: '/dashboard/seller/products', category: 'guide' });
+      } else if (r.tool === 'getMySales' || r.tool === 'getMySellerOrders') {
+        toolLinks.push({ title: 'Seller Sales', link: '/dashboard/seller/sales', category: 'guide' });
+      } else if (r.tool === 'getMyEarnings') {
+        toolLinks.push({ title: 'Seller Earnings', link: '/dashboard/seller/earnings', category: 'guide' });
+      } else if (r.tool === 'getUsersOverview') {
+        toolLinks.push({ title: 'Manage Users', link: '/dashboard/admin/users', category: 'guide' });
+      } else if (r.tool === 'getProductsOverview') {
+        toolLinks.push({ title: 'Manage Products', link: '/dashboard/admin/products', category: 'guide' });
+      } else if (r.tool === 'getOrdersOverview') {
+        toolLinks.push({ title: 'Platform Orders', link: '/dashboard/admin/orders', category: 'guide' });
+      } else if (r.tool === 'getSellerOverview') {
+        toolLinks.push({ title: 'Seller Applications', link: '/dashboard/admin/seller-applications', category: 'guide' });
+      } else if (r.tool === 'getPlatformOverview') {
+        toolLinks.push({ title: 'Admin Overview', link: '/dashboard/admin', category: 'guide' });
+      }
+    }
+
     const citations = [];
     const seenLinks = new Set();
     for (const citation of [
+      ...toolLinks,
       ...knowledge.map((item) => ({
         title: item.source,
         link: item.link,

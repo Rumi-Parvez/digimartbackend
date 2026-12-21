@@ -37,7 +37,7 @@ export const downloadParamsSchema = z.object({
 export const myOrdersQuerySchema = z.object({
   status: optional(z.enum(ORDER_STATUS_VALUES)),
   page: optional(pageSchema),
-  limit: optional(limitSchema(50, 10)),
+  limit: optional(limitSchema(100, 10)),
 });
 
 export const adminOrdersQuerySchema = z.object({

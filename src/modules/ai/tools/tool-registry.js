@@ -48,6 +48,10 @@ const searchProductsArgs = z
     fileType: optionalString(30),
     minPrice: optionalNumber,
     maxPrice: optionalNumber,
+    rating: z.preprocess(
+      (v) => (v === '' || v === null || v === undefined ? undefined : v),
+      z.coerce.number().min(1).max(5).optional(),
+    ),
     sort: z.enum(['newest', 'popular', 'price_asc', 'price_desc']).optional(),
     limit: z.coerce.number().int().min(1).max(8).optional().default(6),
   })
@@ -96,20 +100,41 @@ function iso(value) {
 // Handlers
 // ---------------------------------------------------------------------------
 
+function buildExploreUrl({ search, category, fileType, minPrice, maxPrice, rating, sort } = {}) {
+  const params = new URLSearchParams();
+  if (search) params.set('search', search);
+  if (category) params.set('category', category);
+  if (fileType) params.set('fileType', fileType);
+  if (minPrice !== undefined) params.set('minPrice', String(minPrice));
+  if (maxPrice !== undefined) params.set('maxPrice', String(maxPrice));
+  if (rating !== undefined) params.set('rating', String(rating));
+  if (sort) params.set('sort', sort);
+  const qs = params.toString();
+  return qs ? `/products?${qs}` : '/products';
+}
+
 async function handleSearchProducts(_ctx, args) {
-  const { items, total } = await listPublicProducts({
+  const queryParams = {
     search: args.query || undefined,
     category: args.category || undefined,
     fileType: args.fileType || undefined,
     minPrice: args.minPrice,
     maxPrice: args.maxPrice,
+    rating: args.rating,
     sort: args.sort || 'popular',
+  };
+  const { items, total } = await listPublicProducts({
+    ...queryParams,
     page: 1,
     limit: Math.min(args.limit || 6, 8),
   });
   return {
     total,
     count: items.length,
+    exploreUrl: buildExploreUrl(queryParams),
+    appliedFilters: Object.fromEntries(
+      Object.entries(queryParams).filter(([, v]) => v !== undefined && v !== null && v !== ''),
+    ),
     products: items.map((p) => {
       const card = productCard(p);
       return {
@@ -836,6 +861,18 @@ const PRODUCT_INTENT_WORDS = [
   'trending', 'popular', 'newest', 'category', 'best',
 ];
 
+const FILE_TYPE_HINTS = ['zip', 'rar', '7z', 'pdf', 'psd', 'ai', 'fig', 'sketch', 'xd', 'epub', 'mp3', 'mp4', 'ttf', 'otf', 'docx', 'pptx', 'xlsx'];
+
+function extractRating(message) {
+  const m = message.match(/\b([1-5])(?:\.\d)?\s*(?:\+|plus|\s*and\s*up|\s*or\s*higher)?\s*(?:star|stars|rating|★)\b/i);
+  return m ? Number(m[1]) : undefined;
+}
+
+function extractFileType(message) {
+  const m = message.match(new RegExp(`\\b(${FILE_TYPE_HINTS.join('|')})\\b`, 'i'));
+  return m ? m[1].toLowerCase() : undefined;
+}
+
 function extractPriceCap(message) {
   const m = message.match(/\b(?:under|below|less than|max(?:imum)?|upto|up to|within)\s*\$?\s*(\d+(?:\.\d+)?)/i);
   return m ? Number(m[1]) : undefined;
@@ -927,8 +964,18 @@ export function routeIntent(rawMessage, role) {
   const hasCategory = CATEGORY_HINTS.some(([, hints]) => hints.some((h) => message.includes(h)));
   const maxPrice = extractPriceCap(message);
   const minPrice = extractMinPrice(message);
+  const rating = extractRating(message);
+  const fileType = extractFileType(message);
   const wantsFree = /\bfree\b/.test(message);
-  const productish = firstMatch(message, PRODUCT_INTENT_WORDS) || hasCategory || maxPrice !== undefined;
+  const wantsPaid = /\bpaid\b/.test(message) && !wantsFree;
+  const productish =
+    firstMatch(message, PRODUCT_INTENT_WORDS) ||
+    hasCategory ||
+    maxPrice !== undefined ||
+    minPrice !== undefined ||
+    rating !== undefined ||
+    Boolean(fileType) ||
+    wantsPaid;
   // Admin-only analytics phrasing from a non-admin must not fall through to a public
   // product search (it would look like the assistant acted on a privileged request).
   const adminOnlyIntent =
@@ -945,12 +992,16 @@ export function routeIntent(rawMessage, role) {
         ? 'newest'
         : /\bcheapest|lowest price\b/.test(message)
           ? 'price_asc'
-          : undefined;
+          : /\bhighest price|most expensive\b/.test(message)
+            ? 'price_desc'
+            : undefined;
     add('searchProducts', {
       query: extractProductQuery(rawMessage),
       category,
+      fileType,
+      rating,
       maxPrice: wantsFree ? 0 : maxPrice,
-      minPrice,
+      minPrice: wantsPaid && minPrice === undefined ? 0.01 : minPrice,
       sort,
       limit: 6,
     });
