@@ -141,8 +141,8 @@ export async function createCheckoutSession({ user, orderId, gateway = PAYMENT_G
   }
 
   const stripe = requireStripe();
-  const successUrl = `${env.FRONTEND_URL}/payment/success?orderId=${encodeURIComponent(order.orderId)}&session_id={CHECKOUT_SESSION_ID}`;
-  const cancelUrl = `${env.FRONTEND_URL}/payment/cancel?orderId=${encodeURIComponent(order.orderId)}&session_id={CHECKOUT_SESSION_ID}`;
+  const successUrl = `${env.FRONTEND_URL}/payment?orderId=${encodeURIComponent(order.orderId)}&result=success&gateway=stripe&session_id={CHECKOUT_SESSION_ID}`;
+  const cancelUrl = `${env.FRONTEND_URL}/payment?orderId=${encodeURIComponent(order.orderId)}&result=cancel&gateway=stripe&session_id={CHECKOUT_SESSION_ID}`;
 
   const sessionParams = {
     mode: 'payment',

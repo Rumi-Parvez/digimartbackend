@@ -179,9 +179,15 @@ test('payments: hosted Stripe checkout, verified settlement, idempotency, access
   assert.equal(fakeSession.metadata.buyerId, buyer.user.id);
   assert.equal(fakeSession.customer_email, 'pay.buyer@test.local');
   assert.deepEqual(fakeSession.createdParams.managed_payments, { enabled: false });
-  assert.ok(fakeSession.createdParams.success_url.startsWith('http://localhost:3000/payment/success?orderId='));
+  const successUrl = new URL(fakeSession.createdParams.success_url);
+  assert.equal(`${successUrl.origin}${successUrl.pathname}`, 'http://localhost:3000/payment');
+  assert.equal(successUrl.searchParams.get('result'), 'success');
+  assert.equal(successUrl.searchParams.get('gateway'), 'stripe');
   assert.ok(fakeSession.createdParams.success_url.includes('{CHECKOUT_SESSION_ID}'));
-  assert.ok(fakeSession.createdParams.cancel_url.includes('/payment/cancel?orderId='));
+  const cancelUrl = new URL(fakeSession.createdParams.cancel_url);
+  assert.equal(`${cancelUrl.origin}${cancelUrl.pathname}`, 'http://localhost:3000/payment');
+  assert.equal(cancelUrl.searchParams.get('result'), 'cancel');
+  assert.equal(cancelUrl.searchParams.get('gateway'), 'stripe');
 
   const dbAfterCheckout = await db.collection('order').findOne({ orderId: order.orderId });
   assert.equal(dbAfterCheckout.payment.gateway, 'stripe');

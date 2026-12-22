@@ -350,6 +350,24 @@ export async function settleOrderAsPaid(orderId, payment = {}) {
       ? payment.gatewayMeta
       : {};
   const transactionId = payment.transactionId || null;
+  // Prevent a single gateway transaction from ever being applied to multiple orders.
+  if (transactionId && gateway !== PAYMENT_GATEWAY.FREE) {
+    const duplicate = await orders.findOne(
+      {
+        orderId: { $ne: orderId },
+        'payment.status': PAYMENT_STATUS.PAID,
+        'payment.gateway': gateway,
+        'payment.transactionId': transactionId,
+      },
+      { projection: { orderId: 1 } },
+    );
+    if (duplicate) {
+      throw ApiError.conflict(
+        'This transaction has already been applied to another order.',
+        'DUPLICATE_TRANSACTION',
+      );
+    }
+  }
   const checkoutSessionId = gatewayMeta.stripeSessionId || existing.payment?.checkoutSessionId || null;
 
   const updated = await orders.findOneAndUpdate(

@@ -272,9 +272,10 @@ test('sslcommerz: checkout init, validation and success callback settle the orde
     bankTranId: 'BANK-ALPHA-001',
   });
 
-  // Browser is POSTed back to success_url by SSLCommerz.
+  // Browser is POSTed back to success_url by SSLCommerz with gateway Origin header.
   const successRes = await request(app)
     .post('/api/v1/payments/sslcommerz/success')
+    .set('Origin', 'https://sandbox.sslcommerz.com')
     .type('form')
     .send({
       tran_id: tranId,
@@ -289,6 +290,7 @@ test('sslcommerz: checkout init, validation and success callback settle the orde
   assert.equal(`${successLocation.origin}${successLocation.pathname}`, `${FRONTEND}/payment/success`);
   assert.equal(successLocation.searchParams.get('orderId'), orderId);
   assert.equal(successLocation.searchParams.get('gateway'), 'sslcommerz');
+  assert.equal(successLocation.searchParams.get('session_id'), null);
   assert.ok(validateCalls.includes(validation.val_id));
 
   const paidDoc = await db.collection('order').findOne({ orderId });
@@ -402,7 +404,7 @@ test('sslcommerz: rejects tampered amount, retries with a new tran_id, and handl
     .send({ tran_id: tran1, val_id: validation1.val_id, status: 'VALID' });
   assert.equal(tampered.status, 303);
   const tamperedLocation = new URL(tampered.headers.location);
-  assert.equal(`${tamperedLocation.origin}${tamperedLocation.pathname}`, `${FRONTEND}/payment/fail`);
+  assert.equal(`${tamperedLocation.origin}${tamperedLocation.pathname}`, `${FRONTEND}/payment/failed`);
   assert.equal(tamperedLocation.searchParams.get('orderId'), orderId);
   let doc = await db.collection('order').findOne({ orderId });
   assert.equal(doc.status, 'failed');
@@ -456,10 +458,9 @@ test('sslcommerz: rejects tampered amount, retries with a new tran_id, and handl
     .send({ tran_id: tran2, status: 'CANCELLED' });
   assert.equal(cancelRes.status, 303);
   const cancelLocation = new URL(cancelRes.headers.location);
-  assert.equal(`${cancelLocation.origin}${cancelLocation.pathname}`, `${FRONTEND}/payment/cancel`);
+  assert.equal(`${cancelLocation.origin}${cancelLocation.pathname}`, `${FRONTEND}/payment/cancelled`);
   assert.equal(cancelLocation.searchParams.get('orderId'), orderId);
   assert.equal(cancelLocation.searchParams.get('gateway'), 'sslcommerz');
-  assert.equal(cancelLocation.searchParams.get('session_id'), tran2);
   doc = await db.collection('order').findOne({ orderId });
   assert.equal(doc.status, 'cancelled');
   assert.equal(doc.payment.status, 'cancelled');
@@ -491,9 +492,8 @@ test('sslcommerz: rejects tampered amount, retries with a new tran_id, and handl
     .send({ tran_id: tran3, status: 'FAILED', error: 'Insufficient balance' });
   assert.equal(failRes.status, 303);
   const failLocation = new URL(failRes.headers.location);
-  assert.equal(`${failLocation.origin}${failLocation.pathname}`, `${FRONTEND}/payment/fail`);
+  assert.equal(`${failLocation.origin}${failLocation.pathname}`, `${FRONTEND}/payment/failed`);
   assert.equal(failLocation.searchParams.get('orderId'), orderId);
-  assert.equal(failLocation.searchParams.get('session_id'), tran3);
   assert.match(failLocation.searchParams.get('reason') || '', /Insufficient balance/);
   doc = await db.collection('order').findOne({ orderId });
   assert.equal(doc.status, 'failed');
@@ -680,7 +680,7 @@ test('sslcommerz: verify settles via transaction query, cancelled orders revive 
     .send({ tran_id: tranF, val_id: 'FORGED-VAL-ID', status: 'VALID' });
   assert.equal(forged.status, 303);
   const forgedLocation = new URL(forged.headers.location);
-  assert.equal(forgedLocation.pathname, '/payment/fail');
+  assert.equal(forgedLocation.pathname, '/payment/failed');
   assert.equal(forgedLocation.searchParams.get('orderId'), orderF.orderId);
   const docF = await db.collection('order').findOne({ orderId: orderF.orderId });
   assert.equal(docF.status, 'failed');
@@ -717,7 +717,7 @@ test('sslcommerz: enforces BDT currency and only settles the converted BDT amoun
     .type('form')
     .send({ tran_id: tran1, val_id: wrongCurrency.val_id, status: 'VALID' });
   assert.equal(rejected.status, 303);
-  assert.equal(new URL(rejected.headers.location).pathname, '/payment/fail');
+  assert.equal(new URL(rejected.headers.location).pathname, '/payment/failed');
   let doc = await db.collection('order').findOne({ orderId: order.orderId });
   assert.equal(doc.status, 'failed');
   assert.equal(doc.payment.status, 'failed');
@@ -786,4 +786,68 @@ test('sslcommerz: init failure surfaces a gateway error and leaves the order pay
   assert.equal(initCalls.at(-1).total_amount, bdt(12));
   assert.equal(initCalls.at(-1).currency, 'BDT');
   assert.ok(retry.body.data.url.startsWith('https://sandbox.sslcommerz.test/checkout/'));
+});
+
+test('sslcommerz: CORS skips gateway callbacks but still blocks unknown origins on normal API routes', async () => {
+  const { app } = boot;
+
+  // Gateway callback with external Origin header is NOT blocked by CORS.
+  const cbRes = await request(app)
+    .post('/api/v1/payments/sslcommerz/fail')
+    .set('Origin', 'https://sandbox.sslcommerz.com')
+    .type('form')
+    .send({ tran_id: 'PM-UNKNOWN-CORS', status: 'FAILED' });
+  assert.equal(cbRes.status, 303);
+  assert.equal(new URL(cbRes.headers.location).pathname, '/payment/failed');
+
+  // IPN with no Origin header is accepted.
+  const ipnRes = await request(app)
+    .post('/api/v1/payments/sslcommerz/ipn')
+    .type('form')
+    .send({ tran_id: 'PM-UNKNOWN-IPN', status: 'FAILED' });
+  assert.equal(ipnRes.status, 200);
+
+  // Normal API route with an untrusted Origin is still blocked by CORS.
+  const blockedRes = await request(app)
+    .get('/api/v1/payments/config')
+    .set('Origin', 'https://evil.example');
+  assert.equal(blockedRes.status, 403);
+  assert.equal(blockedRes.body.code, 'CORS_BLOCKED');
+});
+
+test('sslcommerz: prevents reusing the same transaction id across different orders', async () => {
+  const { app, db } = boot;
+  const admin = await makeActor(boot, { name: 'SSL Dup Admin', role: 'admin' });
+  const seller = await makeActor(boot, { name: 'SSL Dup Seller', role: 'seller' });
+  const buyer = await makeActor(boot, { name: 'SSL Dup Buyer', role: 'buyer' });
+  const product = await createSellerProduct(app, admin, seller, { name: 'SSL Dup Asset', price: 15, slugPrefix: 'ssl-dup' });
+
+  const order1 = await createOrder(app, buyer.cookie, product.id);
+  const order2 = await createOrder(app, buyer.cookie, product.id);
+  const c1 = await checkoutSsl(app, buyer.cookie, order1.orderId);
+  const c2 = await checkoutSsl(app, buyer.cookie, order2.orderId);
+  const tran1 = c1.body.data.sessionId;
+  const tran2 = c2.body.data.sessionId;
+
+  const sharedBankTranId = `BANK-SHARED-${crypto.randomBytes(4).toString('hex')}`;
+  const v1 = markPaid(tran1, { amount: bdt(15), bankTranId: sharedBankTranId });
+  const v2 = markPaid(tran2, { amount: bdt(15), bankTranId: sharedBankTranId });
+
+  const res1 = await request(app)
+    .post('/api/v1/payments/sslcommerz/success')
+    .type('form')
+    .send({ tran_id: tran1, val_id: v1.val_id, status: 'VALID' });
+  assert.equal(res1.status, 303);
+  assert.equal(new URL(res1.headers.location).pathname, '/payment/success');
+
+  const res2 = await request(app)
+    .post('/api/v1/payments/sslcommerz/success')
+    .type('form')
+    .send({ tran_id: tran2, val_id: v2.val_id, status: 'VALID' });
+  assert.equal(res2.status, 303);
+  assert.equal(new URL(res2.headers.location).pathname, '/payment/failed');
+  assert.match(new URL(res2.headers.location).searchParams.get('reason') || '', /another order/i);
+
+  const doc2 = await db.collection('order').findOne({ orderId: order2.orderId });
+  assert.notEqual(doc2.payment.status, 'paid');
 });

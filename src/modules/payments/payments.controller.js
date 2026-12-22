@@ -186,10 +186,20 @@ function callbackTranId(payload) {
   return typeof payload?.tran_id === 'string' ? payload.tran_id.trim() : undefined;
 }
 
-/** Build an absolute frontend URL from a fixed path (never an open redirect). */
+/** Build an absolute frontend URL from a fixed allowlisted path (never an open redirect). */
+const ALLOWED_RESULT_PATHS = Object.freeze({
+  '/payment/success': '/payment/success',
+  '/payment/failed': '/payment/failed',
+  '/payment/cancelled': '/payment/cancelled',
+  // Legacy internal aliases mapped to the canonical frontend routes.
+  '/payment/fail': '/payment/failed',
+  '/payment/cancel': '/payment/cancelled',
+});
+
 function frontendResultUrl(path, params = {}) {
   const base = `${env.FRONTEND_URL.replace(/\/+$/, '')}/`;
-  const url = new URL(path.replace(/^\/+/, ''), base);
+  const frontendPath = ALLOWED_RESULT_PATHS[path] || '/payment/failed';
+  const url = new URL(frontendPath.replace(/^\/+/, ''), base);
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null || value === '') continue;
     url.searchParams.set(key, String(value).slice(0, 400));
@@ -216,22 +226,19 @@ export const sslCommerzSuccess = asyncHandler(async (req, res) => {
       return redirectToFrontend(req, res, '/payment/success', {
         orderId: result.orderId,
         gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
-        session_id: tranId,
       });
     }
     if (result.pending) {
       return redirectToFrontend(req, res, '/payment/success', {
         orderId: result.orderId,
         gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
-        session_id: tranId,
         pending: '1',
       });
     }
-    return redirectToFrontend(req, res, '/payment/fail', {
+    return redirectToFrontend(req, res, '/payment/failed', {
       orderId: result.orderId,
       gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
       reason: result.reason || 'We could not verify this SSLCommerz payment.',
-      session_id: tranId,
     });
   } catch (err) {
     logger.warn(
@@ -247,15 +254,13 @@ export const sslCommerzSuccess = asyncHandler(async (req, res) => {
       return redirectToFrontend(req, res, '/payment/success', {
         orderId,
         gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
-        session_id: tranId,
         pending: '1',
       });
     }
-    return redirectToFrontend(req, res, '/payment/fail', {
+    return redirectToFrontend(req, res, '/payment/failed', {
       orderId,
       gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
       reason: err?.isApiError ? err.message : 'We could not verify this SSLCommerz payment.',
-      session_id: tranId,
     });
   }
 });
@@ -270,14 +275,12 @@ export const sslCommerzFail = asyncHandler(async (req, res) => {
       return redirectToFrontend(req, res, '/payment/success', {
         orderId: result.orderId,
         gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
-        session_id: tranId,
       });
     }
-    return redirectToFrontend(req, res, '/payment/fail', {
+    return redirectToFrontend(req, res, '/payment/failed', {
       orderId: result.orderId,
       gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
       reason: result.reason || 'The payment was declined or could not be completed by SSLCommerz.',
-      session_id: tranId,
     });
   } catch (err) {
     logger.warn(
@@ -287,11 +290,10 @@ export const sslCommerzFail = asyncHandler(async (req, res) => {
     const orderId = tranId
       ? await resolveSslCommerzOrderId(tranId).catch(() => null)
       : null;
-    return redirectToFrontend(req, res, '/payment/fail', {
+    return redirectToFrontend(req, res, '/payment/failed', {
       orderId,
       gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
       reason: err?.isApiError ? err.message : 'The payment could not be completed.',
-      session_id: tranId,
     });
   }
 });
@@ -306,14 +308,12 @@ export const sslCommerzCancel = asyncHandler(async (req, res) => {
       return redirectToFrontend(req, res, '/payment/success', {
         orderId: result.orderId,
         gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
-        session_id: tranId,
       });
     }
-    return redirectToFrontend(req, res, '/payment/cancel', {
+    return redirectToFrontend(req, res, '/payment/cancelled', {
       orderId: result.orderId,
       gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
       reason: result.reason || 'Checkout was cancelled before payment was completed.',
-      session_id: tranId,
     });
   } catch (err) {
     logger.warn(
@@ -323,11 +323,10 @@ export const sslCommerzCancel = asyncHandler(async (req, res) => {
     const orderId = tranId
       ? await resolveSslCommerzOrderId(tranId).catch(() => null)
       : null;
-    return redirectToFrontend(req, res, '/payment/cancel', {
+    return redirectToFrontend(req, res, '/payment/cancelled', {
       orderId,
       gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
       reason: err?.isApiError ? err.message : 'Checkout was cancelled before payment was completed.',
-      session_id: tranId,
     });
   }
 });

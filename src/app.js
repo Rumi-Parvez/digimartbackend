@@ -16,6 +16,20 @@ import { UPLOADS_DIR } from './utils/storage.js';
 /** Stripe posts here; the raw body must reach the signature verifier untouched. */
 const WEBHOOK_PATH = '/api/v1/payments/webhook';
 
+/**
+ * External payment gateway callbacks and webhooks (SSLCommerz form POST/GET, IPN,
+ * Stripe webhook). These are not browser fetch requests from our frontend; SSLCommerz
+ * submits an HTML form directly from the gateway/bank OTP origin, which would be
+ * wrongly rejected by frontend CORS. They are verified server-to-server instead.
+ */
+function isExternalPaymentCallback(req) {
+  const path = req.path || '';
+  return (
+    path === WEBHOOK_PATH ||
+    path.startsWith('/api/v1/payments/sslcommerz/')
+  );
+}
+
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -47,40 +61,43 @@ export function createApp() {
   // Security
   app.use(helmet({ crossOriginResourcePolicy: false }));
 
-  // CORS
+  // CORS (skipped for external payment callbacks/webhooks which come from gateway origins)
   const originMatchers = buildOriginMatchers(env.CORS_ORIGINS);
-  app.use(
-    cors({
-      origin(origin, cb) {
-        if (!origin) return cb(null, true);
+  const corsMiddleware = cors({
+    origin(origin, cb) {
+      if (!origin) return cb(null, true);
 
-        const normalized = String(origin).replace(/\/+$/, '');
+      const normalized = String(origin).replace(/\/+$/, '');
 
-        if (originMatchers.some((matches) => matches(normalized))) {
-          return cb(null, true);
-        }
+      if (originMatchers.some((matches) => matches(normalized))) {
+        return cb(null, true);
+      }
 
-        return cb(
-          ApiError.forbidden(
-            'Origin is not allowed by CORS.',
-            'CORS_BLOCKED',
-          ),
-        );
-      },
-      credentials: true,
-      methods: ['GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
-      allowedHeaders: [
-        'Content-Type',
-        'Authorization',
-        'X-Requested-With',
-        'Accept',
-        'Origin',
-        'Stripe-Signature',
-      ],
-      exposedHeaders: ['RateLimit', 'RateLimit-Policy', 'Retry-After'],
-      maxAge: 86400,
-    }),
-  );
+      return cb(
+        ApiError.forbidden(
+          'Origin is not allowed by CORS.',
+          'CORS_BLOCKED',
+        ),
+      );
+    },
+    credentials: true,
+    methods: ['GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'X-Requested-With',
+      'Accept',
+      'Origin',
+      'Stripe-Signature',
+    ],
+    exposedHeaders: ['RateLimit', 'RateLimit-Policy', 'Retry-After'],
+    maxAge: 86400,
+  });
+
+  app.use((req, res, next) => {
+    if (isExternalPaymentCallback(req)) return next();
+    return corsMiddleware(req, res, next);
+  });
 
   // Cookies
   app.use(cookieParser());
