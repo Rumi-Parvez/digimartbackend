@@ -59,6 +59,7 @@ const INDEXES = [
   [COLLECTIONS.ORDER, { 'payment.status': 1, 'payment.paidAt': -1 }, { name: 'payment_status_paidAt' }],
   [COLLECTIONS.ORDER, { 'payment.transactionId': 1 }, { name: 'payment_transactionId' }],
   [COLLECTIONS.ORDER, { 'payment.checkoutSessionId': 1 }, { name: 'payment_checkoutSessionId', sparse: true }],
+  [COLLECTIONS.ORDER, { 'payment.gatewayMeta.tranIds': 1 }, { name: 'payment_sslcommerz_tranIds', sparse: true }],
   [COLLECTIONS.ORDER, { 'items.sellerId': 1 }, { name: 'items_sellerId' }],
   [COLLECTIONS.ORDER, { 'items.productId': 1, buyerId: 1 }, { name: 'items_productId_buyerId' }],
 

@@ -10,6 +10,16 @@ if (process.env.NODE_ENV === 'test') {
   if (process.env.STRIPE_WEBHOOK_SECRET === undefined) {
     process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_only';
   }
+  // Never let tests hit the real SSLCommerz API or production callback URLs; the payment
+  // tests inject an in-memory fake client. Callback URLs derive from the test API_PUBLIC_URL.
+  process.env.SSLCOMMERZ_STORE_ID = 'test_store_id';
+  process.env.SSLCOMMERZ_STORE_PASSWORD = 'test_store_password';
+  process.env.SSLCOMMERZ_IS_LIVE = 'false';
+  process.env.SSLCOMMERZ_USD_BDT_RATE = '120';
+  process.env.SSLCOMMERZ_SUCCESS_URL = '';
+  process.env.SSLCOMMERZ_FAIL_URL = '';
+  process.env.SSLCOMMERZ_CANCEL_URL = '';
+  process.env.SSLCOMMERZ_IPN_URL = '';
 }
 
 /** Import modules AFTER NODE_ENV=test is set by the test file, reset the test DB, build the app. */

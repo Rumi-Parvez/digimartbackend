@@ -1,46 +1,99 @@
 import { env } from '../../config/env.js';
+import { PAYMENT_GATEWAY } from '../../config/constants.js';
 import { asyncHandler, ok } from '../../utils/http.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { logger } from '../../utils/logger.js';
+import { isSslCommerzConfigured } from './sslcommerz.client.js';
 import { isStripeConfigured } from './stripe.client.js';
 import {
   cancelCheckoutPayment,
   createCheckoutSession,
   failCheckoutPayment,
   handleStripeWebhook,
+  processSslCommerzCancel,
+  processSslCommerzFailure,
+  processSslCommerzIpn,
+  processSslCommerzSuccess,
+  resolveSslCommerzOrderId,
   verifyCheckoutPayment,
 } from './payments.service.js';
 
+const GATEWAY_LABELS = Object.freeze({
+  [PAYMENT_GATEWAY.STRIPE]: 'Stripe',
+  [PAYMENT_GATEWAY.SSLCOMMERZ]: 'SSLCommerz',
+});
+
 /** Public payment configuration (never exposes secret keys). */
 export const paymentConfig = asyncHandler(async (req, res) => {
+  const stripeEnabled = isStripeConfigured();
+  const sslCommerzEnabled = isSslCommerzConfigured();
+
+  const gateways = [
+    {
+      id: PAYMENT_GATEWAY.STRIPE,
+      name: 'Stripe',
+      enabled: stripeEnabled,
+      mode: 'hosted_checkout',
+      currencies: ['USD'],
+      currency: 'USD',
+      publishableKey: env.STRIPE_PUBLISHABLE_KEY || null,
+      webhookConfigured: Boolean(env.STRIPE_WEBHOOK_SECRET),
+    },
+    {
+      id: PAYMENT_GATEWAY.SSLCOMMERZ,
+      name: 'SSLCommerz',
+      enabled: sslCommerzEnabled,
+      mode: 'hosted_checkout',
+      // SSLCommerz collects in Bangladeshi Taka; USD order totals are converted server-side.
+      currencies: ['BDT'],
+      currency: 'BDT',
+      baseCurrency: 'USD',
+      exchangeRate: env.SSLCOMMERZ.usdToBdtRate,
+      sandbox: !env.SSLCOMMERZ.isLive,
+    },
+  ];
+
+  // Legacy top-level fields stay populated for older clients: `enabled` means at least one
+  // gateway is available and `provider` is the primary enabled gateway.
+  const primary = stripeEnabled
+    ? PAYMENT_GATEWAY.STRIPE
+    : sslCommerzEnabled
+      ? PAYMENT_GATEWAY.SSLCOMMERZ
+      : PAYMENT_GATEWAY.STRIPE;
+
   return ok(
     res,
     {
-      enabled: isStripeConfigured(),
-      provider: 'stripe',
+      enabled: stripeEnabled || sslCommerzEnabled,
+      provider: primary,
       mode: 'hosted_checkout',
       currency: 'USD',
       publishableKey: env.STRIPE_PUBLISHABLE_KEY || null,
       webhookConfigured: Boolean(env.STRIPE_WEBHOOK_SECRET),
+      gateways,
     },
     { message: 'Payment configuration fetched' },
   );
 });
 
-/** Buyer starts a hosted Stripe Checkout session for one of their unpaid orders. */
+/** Buyer starts a hosted checkout (Stripe or SSLCommerz) for one of their unpaid orders. */
 export const createCheckout = asyncHandler(async (req, res) => {
+  const gateway = req.valid.body.gateway || PAYMENT_GATEWAY.STRIPE;
   const result = await createCheckoutSession({
     user: req.userDoc,
     orderId: req.valid.body.orderId,
+    gateway,
   });
+  const gatewayLabel = GATEWAY_LABELS[result.gateway] || GATEWAY_LABELS[gateway] || 'secure';
   const message = result.alreadyPaid
     ? 'This order is already paid.'
     : result.free
       ? 'Free order confirmed. Your download is ready.'
-      : 'Checkout session created. Redirecting to secure payment.';
+      : `Checkout session created. Redirecting to secure ${gatewayLabel} payment.`;
   return ok(res, result, { message });
 });
 
-/** Buyer returns from Stripe; backend verifies the session directly with Stripe before settling. */
+/** Buyer returns from the hosted checkout; backend verifies with the gateway before settling. */
 export const verifyPayment = asyncHandler(async (req, res) => {
   const result = await verifyCheckoutPayment({
     user: req.userDoc,
@@ -115,5 +168,176 @@ export const stripeWebhook = asyncHandler(async (req, res) => {
     parsedBody,
   });
 
+  return res.status(200).json({ received: true, ...result });
+});
+
+// ---------------------------------------------------------------------------
+// SSLCommerz hosted checkout callbacks (browser POST/GET) and IPN (server-to-server)
+// ---------------------------------------------------------------------------
+
+/** SSLCommerz posts application/x-www-form-urlencoded fields; merge query for GET callbacks. */
+function readCallbackPayload(req) {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const query = req.query && typeof req.query === 'object' ? req.query : {};
+  return { ...query, ...body };
+}
+
+function callbackTranId(payload) {
+  return typeof payload?.tran_id === 'string' ? payload.tran_id.trim() : undefined;
+}
+
+/** Build an absolute frontend URL from a fixed path (never an open redirect). */
+function frontendResultUrl(path, params = {}) {
+  const base = `${env.FRONTEND_URL.replace(/\/+$/, '')}/`;
+  const url = new URL(path.replace(/^\/+/, ''), base);
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue;
+    url.searchParams.set(key, String(value).slice(0, 400));
+  }
+  return url.toString();
+}
+
+function redirectToFrontend(req, res, path, params) {
+  const target = frontendResultUrl(path, params);
+  const status = req.method === 'POST' ? 303 : 302;
+  return res.redirect(status, target);
+}
+
+/**
+ * SSLCommerz success_url: browser returns here after payment. The payment is settled only
+ * after server-side validation; the browser is then redirected to the frontend result page.
+ */
+export const sslCommerzSuccess = asyncHandler(async (req, res) => {
+  const payload = readCallbackPayload(req);
+  const tranId = callbackTranId(payload);
+  try {
+    const result = await processSslCommerzSuccess(payload, { source: 'sslcommerz:success' });
+    if (result.settled || result.paid) {
+      return redirectToFrontend(req, res, '/payment/success', {
+        orderId: result.orderId,
+        gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
+        session_id: tranId,
+      });
+    }
+    if (result.pending) {
+      return redirectToFrontend(req, res, '/payment/success', {
+        orderId: result.orderId,
+        gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
+        session_id: tranId,
+        pending: '1',
+      });
+    }
+    return redirectToFrontend(req, res, '/payment/fail', {
+      orderId: result.orderId,
+      gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
+      reason: result.reason || 'We could not verify this SSLCommerz payment.',
+      session_id: tranId,
+    });
+  } catch (err) {
+    logger.warn(
+      { errCode: err?.code, errMessage: err?.message, tranId },
+      'SSLCommerz success callback could not be processed',
+    );
+    const orderId = tranId
+      ? await resolveSslCommerzOrderId(tranId).catch(() => null)
+      : null;
+    // Transient verification errors: send the buyer to the confirmation page, which can
+    // re-check the transaction status; the IPN will settle the order once validation succeeds.
+    if (orderId && Number(err?.status) >= 500) {
+      return redirectToFrontend(req, res, '/payment/success', {
+        orderId,
+        gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
+        session_id: tranId,
+        pending: '1',
+      });
+    }
+    return redirectToFrontend(req, res, '/payment/fail', {
+      orderId,
+      gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
+      reason: err?.isApiError ? err.message : 'We could not verify this SSLCommerz payment.',
+      session_id: tranId,
+    });
+  }
+});
+
+/** SSLCommerz fail_url: browser returns here after a failed payment attempt. */
+export const sslCommerzFail = asyncHandler(async (req, res) => {
+  const payload = readCallbackPayload(req);
+  const tranId = callbackTranId(payload);
+  try {
+    const result = await processSslCommerzFailure(payload, { source: 'sslcommerz:fail' });
+    if (result.alreadyPaid && result.orderId) {
+      return redirectToFrontend(req, res, '/payment/success', {
+        orderId: result.orderId,
+        gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
+        session_id: tranId,
+      });
+    }
+    return redirectToFrontend(req, res, '/payment/fail', {
+      orderId: result.orderId,
+      gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
+      reason: result.reason || 'The payment was declined or could not be completed by SSLCommerz.',
+      session_id: tranId,
+    });
+  } catch (err) {
+    logger.warn(
+      { errCode: err?.code, errMessage: err?.message, tranId },
+      'SSLCommerz fail callback could not be processed',
+    );
+    const orderId = tranId
+      ? await resolveSslCommerzOrderId(tranId).catch(() => null)
+      : null;
+    return redirectToFrontend(req, res, '/payment/fail', {
+      orderId,
+      gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
+      reason: err?.isApiError ? err.message : 'The payment could not be completed.',
+      session_id: tranId,
+    });
+  }
+});
+
+/** SSLCommerz cancel_url: browser returns here after the buyer cancels the gateway page. */
+export const sslCommerzCancel = asyncHandler(async (req, res) => {
+  const payload = readCallbackPayload(req);
+  const tranId = callbackTranId(payload);
+  try {
+    const result = await processSslCommerzCancel(payload, { source: 'sslcommerz:cancel' });
+    if (result.alreadyPaid && result.orderId) {
+      return redirectToFrontend(req, res, '/payment/success', {
+        orderId: result.orderId,
+        gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
+        session_id: tranId,
+      });
+    }
+    return redirectToFrontend(req, res, '/payment/cancel', {
+      orderId: result.orderId,
+      gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
+      reason: result.reason || 'Checkout was cancelled before payment was completed.',
+      session_id: tranId,
+    });
+  } catch (err) {
+    logger.warn(
+      { errCode: err?.code, errMessage: err?.message, tranId },
+      'SSLCommerz cancel callback could not be processed',
+    );
+    const orderId = tranId
+      ? await resolveSslCommerzOrderId(tranId).catch(() => null)
+      : null;
+    return redirectToFrontend(req, res, '/payment/cancel', {
+      orderId,
+      gateway: PAYMENT_GATEWAY.SSLCOMMERZ,
+      reason: err?.isApiError ? err.message : 'Checkout was cancelled before payment was completed.',
+      session_id: tranId,
+    });
+  }
+});
+
+/**
+ * SSLCommerz IPN (Instant Payment Notification): server-to-server POST. Always validated
+ * against the SSLCommerz API; responds 200 once handled so the gateway does not retry.
+ */
+export const sslCommerzIpn = asyncHandler(async (req, res) => {
+  const payload = readCallbackPayload(req);
+  const result = await processSslCommerzIpn(payload, { source: 'sslcommerz:ipn' });
   return res.status(200).json({ received: true, ...result });
 });

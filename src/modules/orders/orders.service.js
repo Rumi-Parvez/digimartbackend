@@ -69,6 +69,10 @@ export function buyerOrderView(order) {
       gateway: order.payment?.gateway || null,
       transactionId: order.payment?.transactionId || null,
       amount: order.payment?.amount ?? order.totalAmount,
+      // For gateways that collect in another currency (SSLCommerz -> BDT), expose what was
+      // actually charged separately from the USD order total. Never exposes gatewayMeta.
+      gatewayAmount: order.payment?.gatewayMeta?.gatewayAmount ?? null,
+      gatewayCurrency: order.payment?.gatewayMeta?.gatewayCurrency ?? null,
       paidAt: order.payment?.paidAt || null,
       validatedAt: order.payment?.validatedAt || null,
       failureReason: order.payment?.failureReason || null,

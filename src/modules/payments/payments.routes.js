@@ -6,6 +6,10 @@ import {
   createCheckout,
   failPayment,
   paymentConfig,
+  sslCommerzCancel,
+  sslCommerzFail,
+  sslCommerzIpn,
+  sslCommerzSuccess,
   stripeWebhook,
   verifyPayment,
 } from './payments.controller.js';
@@ -21,6 +25,18 @@ export const paymentsRouter = Router();
 
 // Stripe webhook must stay unauthenticated (verified by signature / Stripe API re-fetch).
 paymentsRouter.post('/webhook', stripeWebhook);
+
+// SSLCommerz hosted-checkout callbacks. They cannot carry our auth cookie, so they are
+// unauthenticated and verified against the SSLCommerz validation / transaction APIs.
+// GET routes are registered too in case the gateway redirects with query parameters.
+paymentsRouter.post('/sslcommerz/success', sslCommerzSuccess);
+paymentsRouter.get('/sslcommerz/success', sslCommerzSuccess);
+paymentsRouter.post('/sslcommerz/fail', sslCommerzFail);
+paymentsRouter.get('/sslcommerz/fail', sslCommerzFail);
+paymentsRouter.post('/sslcommerz/cancel', sslCommerzCancel);
+paymentsRouter.get('/sslcommerz/cancel', sslCommerzCancel);
+paymentsRouter.post('/sslcommerz/ipn', sslCommerzIpn);
+paymentsRouter.get('/sslcommerz/ipn', sslCommerzIpn);
 
 // Public payment config (no secrets).
 paymentsRouter.get('/config', paymentConfig);

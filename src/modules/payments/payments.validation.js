@@ -12,7 +12,12 @@ const optionalReason = z.preprocess(
   z.string().trim().min(2).max(280).optional(),
 );
 
-export const checkoutBodySchema = z.object({ orderId: orderIdField }).strict();
+export const checkoutBodySchema = z
+  .object({
+    orderId: orderIdField,
+    gateway: z.enum(['stripe', 'sslcommerz']).optional(),
+  })
+  .strict();
 
 export const verifyBodySchema = z
   .object({

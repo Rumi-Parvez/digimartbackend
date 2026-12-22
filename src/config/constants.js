@@ -38,8 +38,10 @@ export const SELLER_SHARE_RATE = 0.9;
 
 export const PAYMENT_GATEWAY = Object.freeze({
   STRIPE: 'stripe',
+  SSLCOMMERZ: 'sslcommerz',
   FREE: 'free',
 });
+export const CHECKOUT_GATEWAYS = Object.freeze([PAYMENT_GATEWAY.STRIPE, PAYMENT_GATEWAY.SSLCOMMERZ]);
 
 export const COLLECTIONS = Object.freeze({
   USER: 'user',

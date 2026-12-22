@@ -94,6 +94,20 @@ const schema = z.object({
   STRIPE_SECRET_KEY: trimmed(z.string().optional().default('')),
   STRIPE_PUBLISHABLE_KEY: trimmed(z.string().optional().default('')),
   STRIPE_WEBHOOK_SECRET: trimmed(z.string().optional().default('')),
+
+  // SSLCommerz hosted checkout (server-side credentials only — never expose to the browser).
+  SSLCOMMERZ_STORE_ID: trimmed(z.string().optional().default('')),
+  SSLCOMMERZ_STORE_PASSWORD: trimmed(z.string().optional().default('')),
+  SSLCOMMERZ_IS_LIVE: boolish(false),
+  // SSLCommerz collects payments in Bangladeshi Taka (BDT). Product prices are stored in USD,
+  // so each SSLCommerz checkout converts the server-side order total with this rate (BDT per 1 USD).
+  SSLCOMMERZ_USD_BDT_RATE: z.coerce.number().finite().min(1).max(1000).default(122),
+  // Optional callback overrides. When omitted, callbacks are derived from API_PUBLIC_URL:
+  // <API_PUBLIC_URL>/api/v1/payments/sslcommerz/{success,fail,cancel,ipn}
+  SSLCOMMERZ_SUCCESS_URL: optionalHttpUrl,
+  SSLCOMMERZ_FAIL_URL: optionalHttpUrl,
+  SSLCOMMERZ_CANCEL_URL: optionalHttpUrl,
+  SSLCOMMERZ_IPN_URL: optionalHttpUrl,
   FRONTEND_URL: optionalHttpUrl,
 
   // ---------------------------------------------------------------------------
@@ -217,6 +231,17 @@ const apiPublicUrl = (
   `http://localhost:${raw.PORT}`
 ).replace(/\/+$/, '');
 
+// SSLCommerz callbacks always hit our backend first (server-side validation), then redirect
+// the browser to the frontend result page. Explicit env overrides win when provided.
+const sslCommerzCallbackBase = `${apiPublicUrl}/api/v1/payments/sslcommerz`;
+const sslCommerzCallbacks = Object.freeze({
+  success: raw.SSLCOMMERZ_SUCCESS_URL || `${sslCommerzCallbackBase}/success`,
+  fail: raw.SSLCOMMERZ_FAIL_URL || `${sslCommerzCallbackBase}/fail`,
+  cancel: raw.SSLCOMMERZ_CANCEL_URL || `${sslCommerzCallbackBase}/cancel`,
+  ipn: raw.SSLCOMMERZ_IPN_URL || `${sslCommerzCallbackBase}/ipn`,
+});
+const sslCommerzConfigured = Boolean(raw.SSLCOMMERZ_STORE_ID && raw.SSLCOMMERZ_STORE_PASSWORD);
+
 if (!corsOrigins.length) {
   console.warn('[env] CORS_ORIGINS is empty; browser requests will be blocked.');
 }
@@ -270,6 +295,14 @@ export const env = Object.freeze({
   STRIPE_PUBLISHABLE_KEY: raw.STRIPE_PUBLISHABLE_KEY,
   STRIPE_WEBHOOK_SECRET: raw.STRIPE_WEBHOOK_SECRET,
   STRIPE_ENABLED: Boolean(raw.STRIPE_SECRET_KEY),
+  SSLCOMMERZ: Object.freeze({
+    storeId: raw.SSLCOMMERZ_STORE_ID,
+    storePassword: raw.SSLCOMMERZ_STORE_PASSWORD,
+    isLive: raw.SSLCOMMERZ_IS_LIVE,
+    usdToBdtRate: raw.SSLCOMMERZ_USD_BDT_RATE,
+    callbacks: sslCommerzCallbacks,
+  }),
+  SSLCOMMERZ_ENABLED: sslCommerzConfigured,
   FRONTEND_URL: frontendUrl,
   AI: {
     enabled: raw.AI_ENABLED,
