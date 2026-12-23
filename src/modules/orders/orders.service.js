@@ -20,6 +20,166 @@ import {
 } from '../coupons/coupons.service.js';
 
 const CURRENCY = 'USD';
+const REUSABLE_ORDER_STATUSES = new Set([
+  ORDER_STATUS.PENDING,
+  ORDER_STATUS.FAILED,
+  ORDER_STATUS.CANCELLED,
+]);
+
+function isPaidOrder(order) {
+  return order?.status === ORDER_STATUS.PAID && order?.payment?.status === PAYMENT_STATUS.PAID;
+}
+
+function isReusableUnpaidOrder(order) {
+  return (
+    REUSABLE_ORDER_STATUSES.has(order?.status) &&
+    order?.payment?.status !== PAYMENT_STATUS.PAID
+  );
+}
+
+function orderProductIds(order) {
+  return [...new Set((order?.items || []).map((item) => item.productId).filter(Boolean))];
+}
+
+function sameProductSet(a, b) {
+  if (a.length !== b.length) return false;
+  const set = new Set(a);
+  return b.every((id) => set.has(id));
+}
+
+function isEarlierOrder(a, b) {
+  const at = new Date(a?.createdAt || 0).getTime();
+  const bt = new Date(b?.createdAt || 0).getTime();
+  if (at !== bt) return at < bt;
+  return String(a?._id || '') < String(b?._id || '');
+}
+
+async function clearCartProducts(userId, productIds, now = new Date()) {
+  await col(COLLECTIONS.USER).updateOne(
+    { id: userId },
+    { $pull: { cart: { productId: { $in: productIds } } }, $set: { updatedAt: now } },
+  );
+}
+
+/**
+ * Resolve whether this buyer already has an order for the requested product selection:
+ * - a paid order covering the product(s) is returned as-is (never create a second order/payment);
+ * - an unpaid order (pending/failed/cancelled) covering the product(s) is reused so the buyer
+ *   can pay later on the same order id;
+ * - a single-product request reuses any unpaid order containing that product; a multi-product
+ *   request only reuses an unpaid order with the exact same product set;
+ * - partial overlaps that cannot map to one existing order are rejected with a clear conflict.
+ *
+ * When `afterOrder` is supplied (the just-inserted order being reconciled after a concurrent
+ * request), only paid orders and strictly earlier unpaid orders can win, so simultaneous
+ * inserts converge on one deterministic order (the earliest by createdAt/_id).
+ */
+async function findReusableOrder({ buyerId, productIds, afterOrder = null }) {
+  const orders = col(COLLECTIONS.ORDER);
+  const query = { buyerId, 'items.productId': { $in: productIds } };
+  if (afterOrder?._id) query._id = { $ne: afterOrder._id };
+  const overlapping = await orders.find(query).sort({ createdAt: 1, _id: 1 }).toArray();
+  if (overlapping.length === 0) return null;
+
+  // A paid purchase always wins over creating or reusing an unpaid order.
+  const paidOrders = overlapping.filter(isPaidOrder);
+  if (paidOrders.length > 0) {
+    const requested = new Set(productIds);
+    const ownedIds = new Set();
+    for (const order of paidOrders) {
+      for (const id of orderProductIds(order)) {
+        if (requested.has(id)) ownedIds.add(id);
+      }
+    }
+    if (!productIds.every((id) => ownedIds.has(id))) {
+      throw ApiError.conflict(
+        'One or more selected products are already purchased. Remove them from your cart before checking out.',
+        'PRODUCT_ALREADY_OWNED',
+      );
+    }
+    const coveringPaid = paidOrders.find((order) =>
+      productIds.every((id) => orderProductIds(order).includes(id)),
+    );
+    if (coveringPaid) return { order: coveringPaid, reused: true, alreadyPaid: true };
+    throw ApiError.conflict(
+      'These products are already purchased in existing orders.',
+      'PRODUCT_ALREADY_OWNED',
+    );
+  }
+
+  // Newer unpaid orders never displace the order currently being reconciled.
+  const reusable = overlapping.filter(
+    (order) => isReusableUnpaidOrder(order) && (!afterOrder || isEarlierOrder(order, afterOrder)),
+  );
+  if (reusable.length === 0) return null;
+
+  const match =
+    productIds.length === 1
+      ? reusable.find((order) => orderProductIds(order).includes(productIds[0]))
+      : reusable.find((order) => sameProductSet(orderProductIds(order), productIds));
+  if (match) return { order: match, reused: true, alreadyPaid: false };
+
+  throw ApiError.conflict(
+    `Some items are already in unpaid order ${reusable[0].orderId}. Complete or cancel that order before starting another one.`,
+    'ORDER_ALREADY_PENDING',
+  );
+}
+
+/** Remove a freshly-inserted pending order whose reservation lost a concurrent race. */
+async function discardPendingOrder({ order, couponCode, userId }) {
+  const removed = await col(COLLECTIONS.ORDER).findOneAndDelete({
+    _id: order._id,
+    status: ORDER_STATUS.PENDING,
+    'payment.status': PAYMENT_STATUS.UNPAID,
+  });
+  if (!removed) return false;
+  if (couponCode) await releaseCouponUsage({ code: couponCode, userId });
+  return true;
+}
+
+function isReuseConflict(err) {
+  return (
+    err?.isApiError &&
+    err?.status === 409 &&
+    (err.code === 'ORDER_ALREADY_PENDING' || err.code === 'PRODUCT_ALREADY_OWNED')
+  );
+}
+
+/**
+ * Collapse duplicate buyer/product orders for display: keep one canonical order per product
+ * set (preferring paid orders, then the newest order), so legacy duplicates from repeated
+ * checkout clicks never appear as multiple purchase rows.
+ */
+export function dedupeBuyerOrders(orders = []) {
+  // Canonical choice per product: a paid order always wins; among paid duplicates keep the
+  // newest, while unpaid duplicates keep the earliest (matching the order reuse resolver,
+  // which resumes the earliest pending/failed/cancelled order containing the product).
+  const preferred = [...orders].sort((a, b) => {
+    const ap = isPaidOrder(a);
+    const bp = isPaidOrder(b);
+    if (ap !== bp) return ap ? -1 : 1;
+    const at = new Date(a?.createdAt || 0).getTime();
+    const bt = new Date(b?.createdAt || 0).getTime();
+    if (at !== bt) return ap ? bt - at : at - bt;
+    const idCompare = String(a?._id || '').localeCompare(String(b?._id || ''));
+    return ap ? -idCompare : idCompare;
+  });
+
+  const seenProducts = new Set();
+  const chosen = [];
+  for (const order of preferred) {
+    const ids = orderProductIds(order);
+    if (ids.length > 0 && ids.every((id) => seenProducts.has(id))) continue;
+    chosen.push(order);
+    for (const id of ids) seenProducts.add(id);
+  }
+  return chosen.sort((a, b) => {
+    const at = new Date(a?.createdAt || 0).getTime();
+    const bt = new Date(b?.createdAt || 0).getTime();
+    if (at !== bt) return bt - at;
+    return String(b?._id || '').localeCompare(String(a?._id || ''));
+  });
+}
 
 /** Shape an order item for API responses — the private digital file (storageKey) is always stripped. */
 function orderItemView(item) {
@@ -148,6 +308,31 @@ export async function createPendingOrder({ user, auth, items, fromCart, couponCo
     throw ApiError.badRequest('Your cart is empty. Add a product before checking out.', 'CART_EMPTY');
   }
 
+  // Idempotent order creation: repeated Order clicks for the same buyer/product must reuse
+  // the existing order (unpaid -> resume payment on the same PM-* id; paid -> return receipt)
+  // instead of creating a second order and payment id. Runs before pricing/coupon logic.
+  const existing = await findReusableOrder({ buyerId: user.id, productIds });
+  if (existing) {
+    await clearCartProducts(user.id, productIds);
+    let reusedOrder = existing.order;
+    let reusedPaid = existing.alreadyPaid;
+    if (
+      !reusedPaid &&
+      reusedOrder.status === ORDER_STATUS.PENDING &&
+      round2(reusedOrder.totalAmount) <= 0
+    ) {
+      const settled = await settleOrderAsPaid(reusedOrder.orderId, {
+        gateway: PAYMENT_GATEWAY.FREE,
+        transactionId: `FREE-${reusedOrder.orderId}`,
+        amount: 0,
+        gatewayMeta: { type: 'free_claim', verifiedBy: 'reuse' },
+      });
+      reusedOrder = settled.order;
+      reusedPaid = true;
+    }
+    return { order: reusedOrder, reused: true, alreadyPaid: reusedPaid };
+  }
+
   const productCol = col(COLLECTIONS.PRODUCT);
   const products = await productCol
     .find({ _id: { $in: productIds.map((id) => new ObjectId(id)) } })
@@ -269,11 +454,42 @@ export async function createPendingOrder({ user, auth, items, fromCart, couponCo
   }
   const order = { ...doc, _id: insertedId };
 
+  // Reconcile simultaneous inserts for the same buyer/product selection: a paid order always
+  // wins, otherwise the earliest unpaid order does. Remove this freshly-inserted order (and
+  // release its coupon reservation) before emitting any notifications or side effects.
+  let winner = null;
+  try {
+    winner = await findReusableOrder({ buyerId: user.id, productIds, afterOrder: order });
+  } catch (err) {
+    if (isReuseConflict(err)) {
+      await discardPendingOrder({ order, couponCode: normalizedCoupon, userId: user.id });
+    }
+    throw err;
+  }
+  if (winner) {
+    await discardPendingOrder({ order, couponCode: normalizedCoupon, userId: user.id });
+    await clearCartProducts(user.id, productIds, now);
+    let reusedOrder = winner.order;
+    let reusedPaid = winner.alreadyPaid;
+    if (
+      !reusedPaid &&
+      reusedOrder.status === ORDER_STATUS.PENDING &&
+      round2(reusedOrder.totalAmount) <= 0
+    ) {
+      const settled = await settleOrderAsPaid(reusedOrder.orderId, {
+        gateway: PAYMENT_GATEWAY.FREE,
+        transactionId: `FREE-${reusedOrder.orderId}`,
+        amount: 0,
+        gatewayMeta: { type: 'free_claim', verifiedBy: 'reuse' },
+      });
+      reusedOrder = settled.order;
+      reusedPaid = true;
+    }
+    return { order: reusedOrder, reused: true, alreadyPaid: reusedPaid };
+  }
+
   // Purchased/ordered products leave the cart.
-  await col(COLLECTIONS.USER).updateOne(
-    { id: user.id },
-    { $pull: { cart: { productId: { $in: productIds } } }, $set: { updatedAt: now } },
-  );
+  await clearCartProducts(user.id, productIds, now);
 
   // Free products skip the payment gateway entirely: settle immediately as a verified $0 order.
   if (totalAmount <= 0) {
@@ -284,7 +500,7 @@ export async function createPendingOrder({ user, auth, items, fromCart, couponCo
       paidAt: now,
       gatewayMeta: { type: 'free_claim', verifiedBy: 'system' },
     });
-    return settled.order;
+    return { order: settled.order, reused: false, alreadyPaid: false };
   }
 
   await notifyUserById(user.id, {
@@ -317,7 +533,7 @@ export async function createPendingOrder({ user, auth, items, fromCart, couponCo
     meta: { orderId, totalAmount, itemCount: orderItems.length, couponCode: normalizedCoupon, couponDiscount },
   });
 
-  return order;
+  return { order, reused: false, alreadyPaid: false };
 }
 
 /**

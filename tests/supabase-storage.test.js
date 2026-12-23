@@ -547,11 +547,9 @@ test('supabase: admin can upload a private file and publish a product with it', 
   assert.ok(mine.body.data.some((p) => p.id === product.id));
   assert.ok(!JSON.stringify(mine.body).includes(objectPath));
 
-  // Admin can approve the product and it becomes visible publicly
-  const approve = await request(app)
-    .patch(`/api/v1/admin/products/${product.id}/approve`)
-    .set('Cookie', admin.cookie);
-  assert.equal(approve.status, 200, JSON.stringify(approve.body));
+  // Admin-created products are already approved and visible publicly; no extra approval toggle
+  // (calling approve on an approved product intentionally moves it back to pending).
+  assert.equal(product.status, 'approved');
   const detail = await request(app).get(`/api/v1/products/${product.slug}`);
   assert.equal(detail.status, 200, JSON.stringify(detail.body));
   assert.equal(detail.body.data.name, 'Admin Published Asset Pack');

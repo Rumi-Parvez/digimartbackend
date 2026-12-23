@@ -565,6 +565,10 @@ test('sslcommerz: verify settles via transaction query, cancelled orders revive 
   const admin = await makeActor(boot, { name: 'SSL3 Admin', role: 'admin' });
   const seller = await makeActor(boot, { name: 'SSL3 Seller', role: 'seller' });
   const buyer = await makeActor(boot, { name: 'SSL3 Buyer', role: 'buyer' });
+  const buyerD = await makeActor(boot, { name: 'SSL3 Buyer D', role: 'buyer' });
+  const buyerD2 = await makeActor(boot, { name: 'SSL3 Buyer D2', role: 'buyer' });
+  const buyerE = await makeActor(boot, { name: 'SSL3 Buyer E', role: 'buyer' });
+  const buyerF = await makeActor(boot, { name: 'SSL3 Buyer F', role: 'buyer' });
   const product = await createSellerProduct(app, admin, seller, { name: 'SSL Gamma Pack', price: 9.99, slugPrefix: 'ssl-gamma' });
 
   // ---- verify endpoint queries SSLCommerz by tran_id and settles a valid payment ----
@@ -593,20 +597,20 @@ test('sslcommerz: verify settles via transaction query, cancelled orders revive 
   assert.equal(docC.payment.gatewayMeta.valId, validationC.val_id);
   assert.equal(docC.payment.gatewayMeta.verifiedVia, 'verify_endpoint');
 
-  // Foreign session ids are rejected by verify.
-  const orderForeign = await createOrder(app, buyer.cookie, product.id);
-  const checkoutForeign = await checkoutSsl(app, buyer.cookie, orderForeign.orderId);
+  // Foreign session ids are rejected by verify (separate buyer to get a distinct new order).
+  const orderForeign = await createOrder(app, buyerD.cookie, product.id);
+  const checkoutForeign = await checkoutSsl(app, buyerD.cookie, orderForeign.orderId);
   assert.equal(checkoutForeign.status, 200);
   const mismatch = await request(app)
     .post('/api/v1/payments/verify')
-    .set('Cookie', buyer.cookie)
+    .set('Cookie', buyerD.cookie)
     .send({ orderId: orderForeign.orderId, sessionId: tranC });
   assert.equal(mismatch.status, 409);
   assert.equal(mismatch.body.code, 'SESSION_ORDER_MISMATCH');
 
   // ---- cancelled order revived when a valid IPN confirms the buyer really paid ----
-  const orderD = await createOrder(app, buyer.cookie, product.id);
-  const checkoutD = await checkoutSsl(app, buyer.cookie, orderD.orderId);
+  const orderD = await createOrder(app, buyerD2.cookie, product.id);
+  const checkoutD = await checkoutSsl(app, buyerD2.cookie, orderD.orderId);
   assert.equal(checkoutD.status, 200, JSON.stringify(checkoutD.body));
   const tranD = checkoutD.body.data.sessionId;
   const cancelD = await request(app)
@@ -631,11 +635,11 @@ test('sslcommerz: verify settles via transaction query, cancelled orders revive 
   assert.equal(docD.payment.gatewayMeta.verifiedVia, 'sslcommerz:ipn');
 
   // ---- stale success from an earlier attempt still settles (the buyer really paid it) ----
-  const orderE = await createOrder(app, buyer.cookie, product.id);
-  const firstE = await checkoutSsl(app, buyer.cookie, orderE.orderId);
+  const orderE = await createOrder(app, buyerE.cookie, product.id);
+  const firstE = await checkoutSsl(app, buyerE.cookie, orderE.orderId);
   assert.equal(firstE.status, 200);
   const tranE1 = firstE.body.data.sessionId;
-  const secondE = await checkoutSsl(app, buyer.cookie, orderE.orderId);
+  const secondE = await checkoutSsl(app, buyerE.cookie, orderE.orderId);
   assert.equal(secondE.status, 200);
   const tranE2 = secondE.body.data.sessionId;
   assert.notEqual(tranE1, tranE2);
@@ -676,8 +680,8 @@ test('sslcommerz: verify settles via transaction query, cancelled orders revive 
   assert.equal(missingTran.body.code, 'INVALID_SSLCOMMERZ_CALLBACK');
 
   // Invalid validation result (forged val_id) fails the order without counting a sale.
-  const orderF = await createOrder(app, buyer.cookie, product.id);
-  const checkoutF = await checkoutSsl(app, buyer.cookie, orderF.orderId);
+  const orderF = await createOrder(app, buyerF.cookie, product.id);
+  const checkoutF = await checkoutSsl(app, buyerF.cookie, orderF.orderId);
   assert.equal(checkoutF.status, 200);
   const tranF = checkoutF.body.data.sessionId;
   const forged = await request(app)
@@ -832,9 +836,10 @@ test('sslcommerz: prevents reusing the same transaction id across different orde
   const product = await createSellerProduct(app, admin, seller, { name: 'SSL Dup Asset', price: 15, slugPrefix: 'ssl-dup' });
 
   const order1 = await createOrder(app, buyer.cookie, product.id);
-  const order2 = await createOrder(app, buyer.cookie, product.id);
+  const buyer2 = await makeActor(boot, { name: 'SSL Dup Buyer Two', role: 'buyer' });
+  const order2 = await createOrder(app, buyer2.cookie, product.id);
   const c1 = await checkoutSsl(app, buyer.cookie, order1.orderId);
-  const c2 = await checkoutSsl(app, buyer.cookie, order2.orderId);
+  const c2 = await checkoutSsl(app, buyer2.cookie, order2.orderId);
   const tran1 = c1.body.data.sessionId;
   const tran2 = c2.body.data.sessionId;
 

@@ -51,6 +51,12 @@ test('orders: checkout from cart, pending payment, cancel, verified settlement a
     regularPrice: '50',
     fileType: 'zip',
   }, 'BETA-DIGITAL-CONTENT');
+  const productC = await approvedProduct(app, admin, seller2.cookie, {
+    name: 'Order Gamma Icon Pack',
+    category: 'Icons',
+    regularPrice: '50',
+    fileType: 'zip',
+  }, 'GAMMA-DIGITAL-CONTENT');
 
   // Cart -> order
   assert.equal((await request(app).post('/api/v1/cart/items').set('Cookie', buyer.cookie).send({ productId: productA.id })).status, 201);
@@ -119,8 +125,9 @@ test('orders: checkout from cart, pending payment, cancel, verified settlement a
     .send({ status: 'paid' });
   assert.equal(noPayAdminRoute.status, 404);
 
-  // Cancel flow on a separate pending order
-  const secondOrderRes = await request(app).post('/api/v1/orders').set('Cookie', buyer.cookie).send({ items: [{ productId: productB.id }] });
+  // Cancel flow on a separate pending order (a different product, since the buyer's
+  // pending multi-item order for productB would be reused for the same selection)
+  const secondOrderRes = await request(app).post('/api/v1/orders').set('Cookie', buyer.cookie).send({ items: [{ productId: productC.id }] });
   assert.equal(secondOrderRes.status, 201);
   const secondOrder = secondOrderRes.body.data;
   assert.equal(secondOrder.totalAmount, 50);
@@ -312,13 +319,13 @@ test('reviews: paid-purchase eligibility, rating aggregation, ownership and admi
   // Helpers to buy + settle
   const buy = async (buyerCookie, product) => {
     const res = await request(app).post('/api/v1/orders').set('Cookie', buyerCookie).send({ items: [{ productId: product.id }] });
-    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.ok([200, 201].includes(res.status), JSON.stringify(res.body));
     await settleOrderAsPaid(res.body.data.orderId, { gateway: 'test', transactionId: `TX-${product.id.slice(-6)}-${Math.random().toString(16).slice(2, 8)}`, amount: res.body.data.totalAmount });
     return res.body.data;
   };
   const buyA = async (buyerCookie) => {
     const res = await request(app).post('/api/v1/orders').set('Cookie', buyerCookie).send({ items: [{ productId: productA.id }] });
-    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.ok([200, 201].includes(res.status), JSON.stringify(res.body));
     await settleOrderAsPaid(res.body.data.orderId, { gateway: 'test', transactionId: `TXA-${Math.random().toString(16).slice(2, 10)}`, amount: res.body.data.totalAmount });
     return res.body.data;
   };
@@ -336,7 +343,8 @@ test('reviews: paid-purchase eligibility, rating aggregation, ownership and admi
   assert.equal(notEligible.status, 403);
   assert.equal(notEligible.body.code, 'REVIEW_NOT_ELIGIBLE');
 
-  // Pending (unpaid) order does not grant eligibility either
+  // Pending (unpaid) order does not grant eligibility either. Leave it pending so the later
+  // purchase reuses the same order id instead of creating a duplicate.
   const unpaid = await request(app).post('/api/v1/orders').set('Cookie', buyer.cookie).send({ items: [{ productId: productA.id }] });
   assert.equal(unpaid.status, 201);
   const stillNotEligible = await request(app)
@@ -344,7 +352,6 @@ test('reviews: paid-purchase eligibility, rating aggregation, ownership and admi
     .set('Cookie', buyer.cookie)
     .send({ rating: 5, comment: 'Trying before paying' });
   assert.equal(stillNotEligible.status, 403);
-  await request(app).post(`/api/v1/orders/${unpaid.body.data.orderId}/cancel`).set('Cookie', buyer.cookie);
 
   // Seller/admin roles cannot create reviews
   const adminReview = await request(app)

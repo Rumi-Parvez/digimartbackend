@@ -128,6 +128,11 @@ test('coupons: admin CRUD, buyer validation, order application, limits and cance
     regularPrice: '100',
     discountPrice: '80',
   });
+  const secondProduct = await approvedProduct(app, admin.cookie, seller.cookie, {
+    name: 'Coupon Product Second Template',
+    category: 'UI Kits',
+    regularPrice: '40',
+  });
 
   // Discount applies to the payable total (80 after product discount)
   const minNotMet = await request(app)
@@ -153,11 +158,11 @@ test('coupons: admin CRUD, buyer validation, order application, limits and cance
   let couponDoc = await db.collection('notification').findOne({ type: 'coupon', 'meta.code': 'SAVE20' });
   assert.equal(couponDoc.meta.usedCount, 1);
 
-  // Per-user limit reached
+  // Per-user limit reached (use a different product so the order is not idempotently reused)
   const secondUse = await request(app)
     .post('/api/v1/orders')
     .set('Cookie', buyer.cookie)
-    .send({ items: [{ productId: product.id }], couponCode: 'SAVE20' });
+    .send({ items: [{ productId: secondProduct.id }], couponCode: 'SAVE20' });
   assert.equal(secondUse.status, 422);
   assert.equal(secondUse.body.code, 'COUPON_USER_LIMIT');
 

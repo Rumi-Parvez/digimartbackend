@@ -93,6 +93,30 @@ export async function createCheckoutSession({ user, orderId, gateway = PAYMENT_G
     throw ApiError.conflict('This order has been refunded and cannot be paid again.', 'ORDER_REFUNDED');
   }
 
+  // Guard legacy duplicate unpaid orders: once any other paid order for this buyer covers a
+  // product in this order, never let the duplicate be charged again.
+  const orderProductIds = [
+    ...new Set((order.items || []).map((item) => item.productId).filter(Boolean)),
+  ];
+  if (orderProductIds.length > 0) {
+    const paidDuplicate = await orders.findOne(
+      {
+        buyerId: order.buyerId,
+        orderId: { $ne: order.orderId },
+        status: ORDER_STATUS.PAID,
+        'payment.status': PAYMENT_STATUS.PAID,
+        'items.productId': { $in: orderProductIds },
+      },
+      { projection: { orderId: 1 } },
+    );
+    if (paidDuplicate) {
+      throw ApiError.conflict(
+        `One or more products in this order are already purchased on paid order ${paidDuplicate.orderId}. This unpaid duplicate cannot be paid again.`,
+        'PRODUCT_ALREADY_OWNED',
+      );
+    }
+  }
+
   // Legacy/free pending orders: settle immediately without contacting a payment gateway.
   if (round2(order.totalAmount) <= 0) {
     const settled = await settleOrderAsPaid(order.orderId, {

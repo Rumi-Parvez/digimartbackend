@@ -16,6 +16,7 @@ import {
   adminOrderView,
   buyerOrderView,
   createPendingOrder,
+  dedupeBuyerOrders,
   paymentView,
 } from './orders.service.js';
 import { releaseCouponUsage } from '../coupons/coupons.service.js';
@@ -26,29 +27,40 @@ import { releaseCouponUsage } from '../coupons/coupons.service.js';
 
 export const createOrder = asyncHandler(async (req, res) => {
   const { items, fromCart, couponCode } = req.valid.body;
-  const order = await createPendingOrder({
+  const { order, reused, alreadyPaid } = await createPendingOrder({
     user: req.userDoc,
     auth: req.auth,
     items,
     fromCart: Boolean(fromCart),
     couponCode,
   });
-  return ok(res, buyerOrderView(order), {
-    status: 201,
-    message: 'Order created. Complete payment to unlock your downloads.',
-  });
+  const message = alreadyPaid
+    ? `Order ${order.orderId} is already paid. Your downloads are ready.`
+    : reused
+      ? `Existing order ${order.orderId} found. Continue payment on the same order.`
+      : 'Order created. Complete payment to unlock your downloads.';
+  return ok(
+    res,
+    { ...buyerOrderView(order), reused: Boolean(reused), alreadyPaid: Boolean(alreadyPaid) },
+    { status: reused ? 200 : 201, message },
+  );
 });
 
 export const listMyOrders = asyncHandler(async (req, res) => {
   const q = req.valid.query;
-  const { page, limit, skip } = paging(q, 10);
-  const filter = { buyerId: req.auth.userId };
-  if (q.status) filter.status = q.status;
+  const { page, limit } = paging(q, 10);
   const orders = col(COLLECTIONS.ORDER);
-  const [items, total] = await Promise.all([
-    orders.find(filter).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(limit).toArray(),
-    orders.countDocuments(filter),
-  ]);
+  // Collapse legacy duplicate buyer/product orders (preferring a paid order, then the newest)
+  // before status filtering and pagination so one product never appears as several purchases.
+  const all = await orders
+    .find({ buyerId: req.auth.userId })
+    .sort({ createdAt: -1, _id: -1 })
+    .toArray();
+  let canonical = dedupeBuyerOrders(all);
+  if (q.status) canonical = canonical.filter((o) => o.status === q.status);
+  const total = canonical.length;
+  const start = (page - 1) * limit;
+  const items = canonical.slice(start, start + limit);
   return ok(res, items.map(buyerOrderView), {
     message: 'Orders fetched',
     meta: paginationMeta(total, page, limit),
