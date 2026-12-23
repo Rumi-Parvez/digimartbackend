@@ -582,7 +582,9 @@ export async function verifyCheckoutPayment({ user, orderId, sessionId }) {
   }
 
   const result = await settleFromStripeSession(session, { source: 'verify_endpoint' });
-  const fresh = await orders.findOne({ orderId });
+  // The settlement result already carries the fresh order document; avoid another DB round-trip
+  // on the buyer's return path from Stripe.
+  const fresh = result.order || (await orders.findOne({ orderId }));
   return {
     order: buyerOrderView(fresh),
     paid: fresh?.payment?.status === PAYMENT_STATUS.PAID,
@@ -653,7 +655,7 @@ async function notifyOrderStakeholders(order, kind, { reason, extraMeta = {} }) 
       type: NOTIFICATION_TYPES.PAYMENT_FAILED,
       title: 'Payment failed',
       message: `Payment for order ${order.orderId} (${amount.toFixed(2)} ${currency}) failed${safeReason ? `: ${safeReason}` : ''}. No amount was deducted. You can retry checkout anytime.`,
-      link: `/payment/fail?orderId=${encodeURIComponent(order.orderId)}`,
+      link: `/payment?orderId=${encodeURIComponent(order.orderId)}&result=fail`,
       meta,
     });
     for (const sellerId of sellerIds) {
@@ -1288,7 +1290,7 @@ export async function processSslCommerzSuccess(payload, { source = 'sslcommerz:s
 
   try {
     const settled = await settleVerifiedSslCommerz({ order, tranId, validation, payload, source });
-    const fresh = await col(COLLECTIONS.ORDER).findOne({ orderId: order.orderId });
+    const fresh = settled.order || (await col(COLLECTIONS.ORDER).findOne({ orderId: order.orderId }));
     return {
       ignored: Boolean(settled.ignored),
       alreadyPaid: Boolean(settled.alreadyPaid),

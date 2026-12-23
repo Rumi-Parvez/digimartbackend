@@ -37,7 +37,7 @@ About the AI assistant: DigiMart Intelligence lives at /chat and answers using p
 - /blog and /blog/[slug] Guides written by sellers/admins.
 - /chat DigiMart Intelligence AI assistant.
 - /cart Cart and /checkout Checkout (apply coupon code, pay with Stripe or claim free products).
-- /payment/success, /payment/fail, /payment/cancel Payment result pages.
+- /payment Checkout (Stripe in USD or SSLCommerz in BDT) with a result popup over the page for success/fail/cancel (query ?orderId=...&result=success|fail|cancel); already-paid orders show an already-purchased receipt. Legacy /payment/success, /payment/failed, /payment/cancelled redirect to the popup.
 - /login, /register, /signin, /signup Authentication pages.
 - /about, /contact, /faq, /help, /features, /use-cases, /careers, /press, /partnerships, /licenses, /privacy-policy, /terms, /refund-policy, /cookies, /copyright Information pages.
 - /buyer-guide, /seller-guide, /become-seller Guides.

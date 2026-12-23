@@ -256,6 +256,20 @@ test('payments: hosted Stripe checkout, verified settlement, idempotency, access
   assert.ok(dbPaid.payment.paidAt instanceof Date);
   assert.ok(dbPaid.payment.validatedAt instanceof Date);
 
+  // Returning to /payment for an already-paid order must not create another gateway session.
+  const sessionsBeforeRepeat = fakeSessions.size;
+  const repeatCheckout = await request(app)
+    .post('/api/v1/payments/checkout')
+    .set('Cookie', buyer.cookie)
+    .send({ orderId: order.orderId, gateway: 'stripe' });
+  assert.equal(repeatCheckout.status, 200, JSON.stringify(repeatCheckout.body));
+  assert.equal(repeatCheckout.body.data.alreadyPaid, true);
+  assert.equal(repeatCheckout.body.data.url, null);
+  assert.equal(repeatCheckout.body.data.free, false);
+  assert.equal(repeatCheckout.body.data.gateway, 'stripe');
+  assert.equal(repeatCheckout.body.data.order.status, 'paid');
+  assert.equal(fakeSessions.size, sessionsBeforeRepeat);
+
   // Buyer and seller notifications carry payment details
   const buyerNotes = await notificationsFor(db, buyer.user.id, 'order.paid');
   assert.equal(buyerNotes.length, 1);

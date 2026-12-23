@@ -186,24 +186,30 @@ function callbackTranId(payload) {
   return typeof payload?.tran_id === 'string' ? payload.tran_id.trim() : undefined;
 }
 
-/** Build an absolute frontend URL from a fixed allowlisted path (never an open redirect). */
-const ALLOWED_RESULT_PATHS = Object.freeze({
-  '/payment/success': '/payment/success',
-  '/payment/failed': '/payment/failed',
-  '/payment/cancelled': '/payment/cancelled',
-  // Legacy internal aliases mapped to the canonical frontend routes.
-  '/payment/fail': '/payment/failed',
-  '/payment/cancel': '/payment/cancelled',
+/**
+ * Browser callback path -> canonical result popup kind on the `/payment` page.
+ * The frontend shows success/fail/cancel in a popup over `/payment`, never on separate
+ * result page paths, and legacy paths redirect there client-side.
+ */
+const RESULT_KIND_BY_PATH = Object.freeze({
+  '/payment/success': 'success',
+  '/payment/failed': 'fail',
+  '/payment/cancelled': 'cancel',
+  // Legacy internal aliases.
+  '/payment/fail': 'fail',
+  '/payment/cancel': 'cancel',
 });
 
 function frontendResultUrl(path, params = {}) {
   const base = `${env.FRONTEND_URL.replace(/\/+$/, '')}/`;
-  const frontendPath = ALLOWED_RESULT_PATHS[path] || '/payment/failed';
-  const url = new URL(frontendPath.replace(/^\/+/, ''), base);
+  const kind = RESULT_KIND_BY_PATH[path] || 'fail';
+  const url = new URL('payment', base);
   for (const [key, value] of Object.entries(params)) {
+    if (key === 'result') continue;
     if (value === undefined || value === null || value === '') continue;
     url.searchParams.set(key, String(value).slice(0, 400));
   }
+  url.searchParams.set('result', kind);
   return url.toString();
 }
 
