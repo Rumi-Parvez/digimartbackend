@@ -41,6 +41,38 @@ export function buildPublicFilter(q = {}) {
   return filter;
 }
 
+/**
+ * Attach live seller verification/store fields from the `user` collection so public
+ * product payloads never rely on stale product-document snapshots.
+ */
+export async function attachSellerInfo(products) {
+  if (!Array.isArray(products) || products.length === 0) return products;
+  const sellerIds = [...new Set(products.map((p) => p.sellerId).filter(Boolean))];
+  if (sellerIds.length === 0) return products;
+  const objectIds = sellerIds
+    .map((id) => (id instanceof ObjectId ? id : ObjectId.isValid(id) && /^[a-f0-9]{24}$/i.test(String(id)) ? new ObjectId(id) : null))
+    .filter(Boolean);
+  const sellers = await col(COLLECTIONS.USER)
+    .find(
+      { $or: [{ id: { $in: sellerIds } }, { _id: { $in: objectIds } }] },
+      { projection: { _id: 1, id: 1, sellerVerified: 1, storeName: 1 } },
+    )
+    .toArray();
+  const sellerMap = new Map();
+  for (const seller of sellers) {
+    if (seller.id) sellerMap.set(seller.id, seller);
+    if (seller._id) sellerMap.set(String(seller._id), seller);
+  }
+  return products.map((p) => {
+    const seller = sellerMap.get(String(p.sellerId));
+    return {
+      ...p,
+      sellerVerified: Boolean(seller?.sellerVerified),
+      sellerStoreName: seller?.storeName || null,
+    };
+  });
+}
+
 export async function listPublicProducts(q = {}) {
   const { page, limit, skip } = paging(q, 12);
   const creatorIds = q.search
@@ -71,38 +103,42 @@ export async function listPublicProducts(q = {}) {
     );
   }
   const products = col(COLLECTIONS.PRODUCT);
-  const [items, total] = await Promise.all([
+  const [rawItems, total] = await Promise.all([
     products.find(filter).sort(publicSort(q.sort)).skip(skip).limit(limit).toArray(),
     products.countDocuments(filter),
   ]);
+  const items = await attachSellerInfo(rawItems);
   return { items, total, page, limit };
 }
 
 export async function listFeatured(limit = 6) {
-  return col(COLLECTIONS.PRODUCT)
+  const items = await col(COLLECTIONS.PRODUCT)
     .find({ status: PRODUCT_STATUS.APPROVED })
     .sort(SORTS.featured)
     .limit(limit)
     .toArray();
+  return attachSellerInfo(items);
 }
 
 export async function listTrending(limit = 8) {
-  return col(COLLECTIONS.PRODUCT)
+  const items = await col(COLLECTIONS.PRODUCT)
     .find({ status: PRODUCT_STATUS.APPROVED })
     .sort({ totalSales: -1, rating: -1, createdAt: -1 })
     .limit(limit)
     .toArray();
+  return attachSellerInfo(items);
 }
 
 export async function listRecent(limit = 8) {
-  return col(COLLECTIONS.PRODUCT)
+  const items = await col(COLLECTIONS.PRODUCT)
     .find({ status: PRODUCT_STATUS.APPROVED })
     .sort({ createdAt: -1, _id: -1 })
     .limit(limit)
     .toArray();
+  return attachSellerInfo(items);
 }
 
-export async function listFeaturedCreators(limit = 4, search = '') {
+export async function listFeaturedCreators(limit = 4, search = '', verifiedOnly = false) {
   const matchingUsers = search
     ? await col(COLLECTIONS.USER)
         .find(
@@ -115,7 +151,7 @@ export async function listFeaturedCreators(limit = 4, search = '') {
               { 'sellerProfile.storeName': searchRegex(search) },
             ],
           },
-          { projection: { _id: 1, id: 1, name: 1, image: 1, storeName: 1, bio: 1 } },
+          { projection: { _id: 1, id: 1, name: 1, image: 1, storeName: 1, bio: 1, sellerVerified: 1 } },
         )
         .toArray()
     : null;
@@ -138,7 +174,7 @@ export async function listFeaturedCreators(limit = 4, search = '') {
         },
       },
       { $sort: { productsCount: -1, totalSales: -1, latestAt: -1 } },
-      { $limit: Math.max(limit * 3, 12) },
+      { $limit: verifiedOnly ? 500 : Math.max(limit * 3, 12) },
     ])
     .toArray();
   if (rows.length === 0) return [];
@@ -153,7 +189,7 @@ export async function listFeaturedCreators(limit = 4, search = '') {
           { _id: { $in: ids.filter((id) => id instanceof ObjectId) } },
         ],
       },
-      { projection: { _id: 1, id: 1, name: 1, image: 1, storeName: 1, bio: 1 } },
+      { projection: { _id: 1, id: 1, name: 1, image: 1, storeName: 1, bio: 1, sellerVerified: 1 } },
     )
     .toArray();
   const userMap = new Map(
@@ -163,7 +199,11 @@ export async function listFeaturedCreators(limit = 4, search = '') {
     ]),
   );
   return rows
-    .filter((r) => userMap.has(String(r._id)))
+    .filter((r) => {
+      const user = userMap.get(String(r._id));
+      if (!user) return false;
+      return !verifiedOnly || user.sellerVerified === true;
+    })
     .slice(0, limit)
     .map((r) => creatorCard(userMap.get(String(r._id)), r));
 }

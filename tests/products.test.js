@@ -115,6 +115,8 @@ test('products: seller submission, admin moderation and public catalog lifecycle
   assert.equal(publicList.status, 200);
   assert.equal(publicList.body.meta.total, 1);
   assert.equal(publicList.body.data[0].id, product.id);
+  assert.equal(publicList.body.data[0].sellerVerified, false);
+  assert.equal(publicList.body.data[0].sellerStoreName, 'Maya Designs');
   assert.ok(!JSON.stringify(publicList.body).includes('digitalFile'));
   assert.equal((await request(app).get('/api/v1/products?search=Maya%20Seller')).body.meta.total, 1);
   assert.equal((await request(app).get('/api/v1/products?search=Maya%20Designs')).body.meta.total, 1);
@@ -133,8 +135,25 @@ test('products: seller submission, admin moderation and public catalog lifecycle
   assert.equal(creators.body.data.length, 1);
   assert.equal(creators.body.data[0].id, seller.user.id);
   assert.equal(creators.body.data[0].productsCount, 1);
+  assert.equal(creators.body.data[0].verified, false);
   assert.equal((await request(app).get('/api/v1/products/featured-creators?search=Maya%20Seller')).body.data.length, 1);
   assert.equal((await request(app).get('/api/v1/products/featured-creators?search=Maya%20Designs')).body.data.length, 1);
+
+  // Verified sellers are flagged by live user state across public product/creator payloads
+  await db.collection('user').updateOne({ id: seller.user.id }, { $set: { sellerVerified: true } });
+  const verifiedList = await request(app).get('/api/v1/products?search=aurora');
+  assert.equal(verifiedList.body.data[0].sellerVerified, true);
+  const verifiedDetail = await request(app).get(`/api/v1/products/${product.slug}`);
+  assert.equal(verifiedDetail.body.data.sellerVerified, true);
+  assert.equal(verifiedDetail.body.data.sellerStoreName, 'Maya Designs');
+  const verifiedCreators = await request(app).get('/api/v1/products/featured-creators');
+  assert.equal(verifiedCreators.body.data[0].verified, true);
+  const verifiedOnlyCreators = await request(app).get('/api/v1/products/featured-creators?verified=true');
+  assert.equal(verifiedOnlyCreators.body.data.length, 1);
+  assert.equal(verifiedOnlyCreators.body.data[0].verified, true);
+  await db.collection('user').updateOne({ id: seller.user.id }, { $set: { sellerVerified: false } });
+  const verifiedOnlyAfterReset = await request(app).get('/api/v1/products/featured-creators?verified=true');
+  assert.equal(verifiedOnlyAfterReset.body.data.length, 0);
 
   const sellerDocument = await db.collection('user').findOne({ id: seller.user.id });
   await db.collection('product').updateOne(

@@ -138,6 +138,24 @@ export const myDownloads = asyncHandler(async (req, res) => {
     .sort({ 'payment.paidAt': -1 })
     .toArray();
 
+  const sellerIds = [
+    ...new Set(
+      orders.flatMap((order) => (order.items || []).map((item) => item.sellerId).filter(Boolean)),
+    ),
+  ];
+  const verifiedSellerIds = new Set(
+    sellerIds.length === 0
+      ? []
+      : (
+          await col(COLLECTIONS.USER)
+            .find(
+              { id: { $in: sellerIds }, sellerVerified: true },
+              { projection: { _id: 0, id: 1 } },
+            )
+            .toArray()
+        ).map((seller) => seller.id),
+  );
+
   const items = [];
   for (const order of orders) {
     for (const item of order.items || []) {
@@ -149,6 +167,7 @@ export const myDownloads = asyncHandler(async (req, res) => {
         slug: item.slug || null,
         thumbnail: item.thumbnail || null,
         sellerName: item.sellerName || null,
+        sellerVerified: verifiedSellerIds.has(item.sellerId),
         fileName: item.digitalFile?.fileName || null,
         fileType: item.fileType || null,
         fileSize: item.fileSize || null,

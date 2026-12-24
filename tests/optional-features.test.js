@@ -370,6 +370,7 @@ test('seller verification: submit, admin review, approve/reject, notifications a
 
   const profileRejected = await request(app).get(`/api/v1/users/seller/${seller.user.id}`);
   assert.equal(profileRejected.body.data.seller.verified, false);
+  assert.equal(profileRejected.body.data.seller.verifiedAt, null);
 
   // Seller can re-apply after rejection
   const reapply = await request(app)
@@ -401,6 +402,7 @@ test('seller verification: submit, admin review, approve/reject, notifications a
 
   const profile = await request(app).get(`/api/v1/users/seller/${seller.user.id}`);
   assert.equal(profile.body.data.seller.verified, true);
+  assert.ok(profile.body.data.seller.verifiedAt);
 
   // Unknown / non-seller target
   assert.equal(

@@ -25,6 +25,13 @@ export async function buildCart(userId) {
     ? await col(COLLECTIONS.PRODUCT).find({ _id: { $in: ids.map((id) => new ObjectId(id)) } }).toArray()
     : [];
   const productMap = new Map(products.map((p) => [String(p._id), p]));
+  const sellerIds = [...new Set(products.map((p) => p.sellerId).filter(Boolean))];
+  const sellers = sellerIds.length
+    ? await col(COLLECTIONS.USER)
+        .find({ id: { $in: sellerIds } }, { projection: { _id: 0, id: 1, sellerVerified: 1 } })
+        .toArray()
+    : [];
+  const verifiedSellerIds = new Set(sellers.filter((s) => s.sellerVerified === true).map((s) => s.id));
 
   const items = [];
   const unavailable = [];
@@ -55,6 +62,7 @@ export async function buildCart(userId) {
       fileSize: product.fileSize,
       sellerId: product.sellerId,
       sellerName: product.sellerName,
+      sellerVerified: verifiedSellerIds.has(product.sellerId),
       regularPrice,
       discountPrice: product.discountPrice ?? null,
       unitPrice,

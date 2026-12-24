@@ -102,6 +102,7 @@ export const getPublicSeller = asyncHandler(async (req, res) => {
         storeName: seller.storeName || null,
         storeDescription: seller.storeDescription || null,
         verified: Boolean(seller.sellerVerified),
+        verifiedAt: seller.sellerVerified ? seller.sellerVerification?.reviewedAt || null : null,
         followersCount,
         isFollowing: Boolean(following),
         memberSince: seller.createdAt,

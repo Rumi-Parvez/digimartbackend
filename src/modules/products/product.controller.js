@@ -140,8 +140,9 @@ export const recent = asyncHandler(async (req, res) => {
 export const featuredCreators = asyncHandler(async (req, res) => {
   const limit = req.valid.query.limit || 4;
   const items = await listFeaturedCreators(
-    Math.min(limit, 12),
+    Math.min(limit, 48),
     req.valid.query.search || '',
+    req.valid.query.verified === true,
   );
   return ok(res, items, { message: 'Featured creators fetched' });
 });
@@ -158,7 +159,19 @@ export const getBySlug = asyncHandler(async (req, res) => {
     const auth = req.auth;
     const privileged = Boolean(auth && (auth.role === 'admin' || auth.userId === product.sellerId));
     if (!privileged) throw ApiError.notFound('Product not found.', 'PRODUCT_NOT_FOUND');
-    return ok(res, sellerProductView(product), { message: 'Product fetched (preview)' });
+    const seller = await col(COLLECTIONS.USER).findOne(
+      { id: product.sellerId },
+      { projection: { sellerVerified: 1, storeName: 1 } },
+    );
+    return ok(
+      res,
+      {
+        ...sellerProductView(product),
+        sellerVerified: Boolean(seller?.sellerVerified),
+        sellerStoreName: seller?.storeName || null,
+      },
+      { message: 'Product fetched (preview)' },
+    );
   }
   const seller = await col(COLLECTIONS.USER).findOne(
     { id: product.sellerId },

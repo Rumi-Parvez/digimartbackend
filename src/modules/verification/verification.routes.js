@@ -193,6 +193,7 @@ adminVerificationsRouter.patch(
     const { action, reason } = req.valid.body;
     const now = new Date();
     const approved = action === 'approve';
+    const sellerId = user.id || String(user._id);
     const sellerVerification = {
       ...current,
       status: approved ? 'approved' : 'rejected',
@@ -204,7 +205,14 @@ adminVerificationsRouter.patch(
       { _id: user._id },
       { $set: { sellerVerification, sellerVerified: approved, updatedAt: now } },
     );
-    await notifyUserById(user.id || String(user._id), {
+    // Keep the seller verification snapshot on existing order items in sync so order,
+    // payment and receipt views show the same server-verified badge state.
+    await col(COLLECTIONS.ORDER).updateMany(
+      { 'items.sellerId': sellerId },
+      { $set: { 'items.$[item].sellerVerified': approved, updatedAt: now } },
+      { arrayFilters: [{ 'item.sellerId': sellerId }] },
+    );
+    await notifyUserById(sellerId, {
       audience: ROLES.SELLER,
       type: approved
         ? NOTIFICATION_TYPES.SELLER_VERIFICATION_APPROVED
@@ -213,7 +221,7 @@ adminVerificationsRouter.patch(
       message: approved
         ? 'Your seller account is now verified. A verified badge is shown on your public store.'
         : `Your verification request was rejected. Reason: ${reason}`,
-      link: '/dashboard/seller/profile',
+      link: '/dashboard/seller/verification',
       meta: { approved, reason: approved ? null : reason },
     });
     await logActivity({

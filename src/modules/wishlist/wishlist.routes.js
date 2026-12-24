@@ -8,6 +8,7 @@ import { asyncHandler, ok } from '../../utils/http.js';
 import { verifyToken } from '../../middleware/verifyToken.js';
 import { validate } from '../../middleware/validate.js';
 import { objectIdSchema } from '../../utils/validators.js';
+import { attachSellerInfo } from '../products/product.service.js';
 import { productCard } from '../products/product.serializer.js';
 
 const MAX_WISHLIST_ITEMS = 100;
@@ -24,13 +25,15 @@ export async function buildWishlist(userId) {
     ? await col(COLLECTIONS.PRODUCT).find({ _id: { $in: ids.map((id) => new ObjectId(id)) } }).toArray()
     : [];
   const productMap = new Map(products.map((p) => [String(p._id), p]));
+  const productsWithSeller = await attachSellerInfo(products);
+  const productCardMap = new Map(productsWithSeller.map((p) => [String(p._id), p]));
 
   const items = [];
   for (const entry of wishlist) {
     const product = productMap.get(entry.productId);
     if (!product) continue;
     items.push({
-      ...productCard(product),
+      ...productCard(productCardMap.get(entry.productId)),
       status: product.status,
       available: product.status === PRODUCT_STATUS.APPROVED,
       addedAt: entry.addedAt || null,

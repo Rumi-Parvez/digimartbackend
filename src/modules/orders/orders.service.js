@@ -190,6 +190,7 @@ function orderItemView(item) {
     thumbnail: item.thumbnail || null,
     sellerId: item.sellerId,
     sellerName: item.sellerName || null,
+    sellerVerified: Boolean(item.sellerVerified),
     regularPrice: item.regularPrice,
     discountPrice: item.discountPrice ?? null,
     unitPrice: item.unitPrice,
@@ -338,6 +339,13 @@ export async function createPendingOrder({ user, auth, items, fromCart, couponCo
     .find({ _id: { $in: productIds.map((id) => new ObjectId(id)) } })
     .toArray();
   const productMap = new Map(products.map((p) => [String(p._id), p]));
+  const orderSellerIds = [...new Set(products.map((p) => p.sellerId).filter(Boolean))];
+  const orderSellers = orderSellerIds.length
+    ? await col(COLLECTIONS.USER)
+        .find({ id: { $in: orderSellerIds } }, { projection: { _id: 0, id: 1, sellerVerified: 1 } })
+        .toArray()
+    : [];
+  const verifiedSellerIds = new Set(orderSellers.filter((s) => s.sellerVerified === true).map((s) => s.id));
 
   const orderItems = [];
   for (const productId of productIds) {
@@ -363,6 +371,7 @@ export async function createPendingOrder({ user, auth, items, fromCart, couponCo
       thumbnail: product.thumbnail,
       sellerId: product.sellerId,
       sellerName: product.sellerName,
+      sellerVerified: verifiedSellerIds.has(product.sellerId),
       regularPrice,
       discountPrice: product.discountPrice ?? null,
       unitPrice,
