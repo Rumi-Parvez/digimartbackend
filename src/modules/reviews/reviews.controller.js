@@ -43,14 +43,20 @@ export const listProductReviews = asyncHandler(async (req, res) => {
 
   const distribution = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
   for (const row of dist) distribution[row._id] = row.count;
+  const summaryCount = Object.values(distribution).reduce((sum, count) => sum + count, 0);
+  const summaryTotal = Object.entries(distribution).reduce(
+    (sum, [rating, count]) => sum + Number(rating) * count,
+    0,
+  );
+  const summaryAverage = summaryCount ? Math.round((summaryTotal / summaryCount) * 10) / 10 : 0;
 
   return ok(
     res,
     {
       reviews: reviews.map(reviewView),
       summary: {
-        average: product.rating || 0,
-        count: product.reviewCount || 0,
+        average: summaryAverage,
+        count: summaryCount,
         distribution,
       },
     },

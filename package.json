@@ -12,6 +12,7 @@
     "start": "node src/server.js",
     "test": "node --test --test-concurrency=1 \"tests/**/*.test.js\"",
     "seed:admin": "node src/scripts/seed-admin.js",
+    "stats:sync": "node src/scripts/sync-product-stats.js",
     "storage:setup": "node src/scripts/ensure-supabase-bucket.js",
     "seed:demo": "node src/scripts/seed-demo.js"
   },

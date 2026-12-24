@@ -404,6 +404,21 @@ test('seller verification: submit, admin review, approve/reject, notifications a
   assert.equal(profile.body.data.seller.verified, true);
   assert.ok(profile.body.data.seller.verifiedAt);
 
+  // Storefront product cards carry the live verified state for the approved seller.
+  const verifiedProduct = await approvedProduct(app, admin.cookie, seller.cookie, {
+    name: 'Verified Store Asset',
+    category: 'UI Kits',
+    regularPrice: '12',
+  });
+  assert.ok(verifiedProduct.id);
+  const verifiedProfile = await request(app).get(`/api/v1/users/seller/${seller.user.id}`);
+  assert.equal(verifiedProfile.status, 200);
+  const storefrontCard = verifiedProfile.body.data.products.find((p) => p.id === verifiedProduct.id);
+  assert.equal(storefrontCard.sellerVerified, true);
+  assert.equal(storefrontCard.sellerStoreName, 'Verify Store');
+  assert.equal(storefrontCard.rating, 0);
+  assert.equal(storefrontCard.reviewCount, 0);
+
   // Unknown / non-seller target
   assert.equal(
     (await request(app).get(`/api/v1/admin/verifications/${otherSeller.user.id}`).set('Cookie', admin.cookie)).status,

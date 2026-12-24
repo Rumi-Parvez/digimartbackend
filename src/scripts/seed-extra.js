@@ -8,6 +8,7 @@ import { env } from '../config/env.js';
 import { closeDb, col, connectDb } from '../config/db.js';
 import { COLLECTIONS, PRODUCT_STATUS, ROLES } from '../config/constants.js';
 import { effectivePrice } from '../utils/money.js';
+import { syncProductStats } from '../services/product-stats.service.js';
 
 const EXTRA_SELLERS = [
   {
@@ -62,9 +63,6 @@ const EXTRA_PRODUCTS = [
     fileSize: '18.0 MB',
     tags: ['figma', 'pricing', 'onboarding'],
     sellerId: 'demo-seller-kora',
-    rating: 4.9,
-    reviewCount: 1,
-    totalSales: 118,
   },
   {
     name: 'GlyphMini 500 Crisp Interface Icons',
@@ -79,9 +77,6 @@ const EXTRA_PRODUCTS = [
     fileSize: '6.4 MB',
     tags: ['icons', 'svg', 'ui'],
     sellerId: 'demo-seller-vector',
-    rating: 4.8,
-    reviewCount: 1,
-    totalSales: 205,
   },
   {
     name: 'API Architecture & Security Field Manual',
@@ -96,9 +91,6 @@ const EXTRA_PRODUCTS = [
     fileSize: '8.7 MB',
     tags: ['ebook', 'security', 'api'],
     sellerId: 'demo-seller-synth',
-    rating: 4.9,
-    reviewCount: 1,
-    totalSales: 173,
   },
   {
     name: 'NextShip App Router SaaS Starter',
@@ -113,9 +105,6 @@ const EXTRA_PRODUCTS = [
     fileSize: '14.5 MB',
     tags: ['nextjs', 'typescript', 'saas'],
     sellerId: 'demo-seller-orbit',
-    rating: 5.0,
-    reviewCount: 1,
-    totalSales: 162,
   },
 ];
 
@@ -279,9 +268,9 @@ async function run() {
           sellerName: seller.name,
           sellerEmail: seller.email,
           sellerImage: seller.image,
-          rating: p.rating,
-          reviewCount: p.reviewCount,
-          totalSales: p.totalSales,
+          rating: 0,
+          reviewCount: 0,
+          totalSales: 0,
           status: PRODUCT_STATUS.APPROVED,
           rejectionReason: null,
           rejectedAt: null,
@@ -332,6 +321,8 @@ async function run() {
       { upsert: true },
     );
   }
+
+  await syncProductStats();
 
   console.log(
     `Seeded ${EXTRA_SELLERS.length} extra sellers (8 total), ${EXTRA_PRODUCTS.length} products, and ${EXTRA_BLOGS.length} SEO blog articles in "${env.DB_NAME}".`,

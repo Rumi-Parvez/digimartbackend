@@ -3,6 +3,7 @@ import { effectivePrice, round2 } from '../../utils/money.js';
 export function productCard(p) {
   const regularPrice = round2(p.regularPrice);
   const price = p.effectivePrice !== undefined && p.effectivePrice !== null ? round2(p.effectivePrice) : effectivePrice(p);
+  const reviewCount = Number(p.reviewCount) || 0;
   return {
     id: String(p._id),
     name: p.name,
@@ -22,8 +23,8 @@ export function productCard(p) {
     sellerImage: p.sellerImage || null,
     sellerVerified: Boolean(p.sellerVerified),
     sellerStoreName: p.sellerStoreName || null,
-    rating: round2(p.rating || 0),
-    reviewCount: p.reviewCount || 0,
+    rating: reviewCount > 0 ? round2(p.rating || 0) : 0,
+    reviewCount,
     totalSales: p.totalSales || 0,
     latestUpdateAt: p.latestUpdateAt || null,
     createdAt: p.createdAt,
@@ -94,5 +95,6 @@ export function creatorCard(u, stats = {}) {
     productsCount: stats.productsCount || 0,
     totalSales: stats.totalSales || 0,
     avgRating: round2(stats.avgRating || 0),
+    reviewCount: stats.reviewCount || 0,
   };
 }

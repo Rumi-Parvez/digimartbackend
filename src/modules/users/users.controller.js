@@ -60,7 +60,7 @@ export const getPublicSeller = asyncHandler(async (req, res) => {
   if (!seller) throw ApiError.notFound('Seller profile not found.', 'SELLER_NOT_FOUND');
 
   const productCol = col(COLLECTIONS.PRODUCT);
-  const [products, statsRows, followersCount, following] = await Promise.all([
+  const [products, statsRows, reviewRows, followersCount, following] = await Promise.all([
     productCol
       .find({ sellerId: seller.id, status: PRODUCT_STATUS.APPROVED })
       .sort({ createdAt: -1 })
@@ -74,9 +74,14 @@ export const getPublicSeller = asyncHandler(async (req, res) => {
             _id: null,
             productsCount: { $sum: 1 },
             totalSales: { $sum: '$totalSales' },
-            avgRating: { $avg: '$rating' },
           },
         },
+      ])
+      .toArray(),
+    col(COLLECTIONS.REVIEW)
+      .aggregate([
+        { $match: { sellerId: seller.id } },
+        { $group: { _id: null, avgRating: { $avg: '$rating' }, reviewCount: { $sum: 1 } } },
       ])
       .toArray(),
     col(COLLECTIONS.USER).countDocuments({
@@ -89,7 +94,8 @@ export const getPublicSeller = asyncHandler(async (req, res) => {
         )
       : null,
   ]);
-  const stats = statsRows[0] || { productsCount: 0, totalSales: 0, avgRating: 0 };
+  const stats = statsRows[0] || { productsCount: 0, totalSales: 0 };
+  const reviewStats = reviewRows[0] || { avgRating: 0, reviewCount: 0 };
 
   return ok(
     res,
@@ -110,9 +116,14 @@ export const getPublicSeller = asyncHandler(async (req, res) => {
       stats: {
         productsCount: stats.productsCount,
         totalSales: stats.totalSales,
-        avgRating: stats.avgRating ? Math.round(stats.avgRating * 10) / 10 : 0,
+        avgRating: reviewStats.avgRating ? Math.round(reviewStats.avgRating * 10) / 10 : 0,
+        reviewCount: reviewStats.reviewCount || 0,
       },
-      products: products.map(productCard),
+      products: products.map((p) => ({
+        ...productCard(p),
+        sellerVerified: Boolean(seller.sellerVerified),
+        sellerStoreName: seller.storeName || null,
+      })),
     },
     { message: 'Seller profile fetched' },
   );

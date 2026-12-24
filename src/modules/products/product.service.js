@@ -198,6 +198,13 @@ export async function listFeaturedCreators(limit = 4, search = '', verifiedOnly 
       ...(user._id ? [[String(user._id), user]] : []),
     ]),
   );
+  const reviewRows = await col(COLLECTIONS.REVIEW)
+    .aggregate([
+      { $match: { sellerId: { $in: [...new Set(rows.map((r) => String(r._id)))] } } },
+      { $group: { _id: '$sellerId', avgRating: { $avg: '$rating' }, reviewCount: { $sum: 1 } } },
+    ])
+    .toArray();
+  const reviewMap = new Map(reviewRows.map((row) => [String(row._id), row]));
   return rows
     .filter((r) => {
       const user = userMap.get(String(r._id));
@@ -205,7 +212,14 @@ export async function listFeaturedCreators(limit = 4, search = '', verifiedOnly 
       return !verifiedOnly || user.sellerVerified === true;
     })
     .slice(0, limit)
-    .map((r) => creatorCard(userMap.get(String(r._id)), r));
+    .map((r) => {
+      const reviews = reviewMap.get(String(r._id));
+      return creatorCard(userMap.get(String(r._id)), {
+        ...r,
+        avgRating: reviews?.avgRating || 0,
+        reviewCount: reviews?.reviewCount || 0,
+      });
+    });
 }
 
 export async function getFilterMeta() {

@@ -9,6 +9,7 @@ import { env } from '../config/env.js';
 import { closeDb, col, connectDb } from '../config/db.js';
 import { COLLECTIONS, PRODUCT_STATUS, ROLES } from '../config/constants.js';
 import { effectivePrice } from '../utils/money.js';
+import { syncProductStats } from '../services/product-stats.service.js';
 
 const DEMO_SELLERS = [
   {
@@ -100,9 +101,6 @@ const DEMO_PRODUCTS = [
     fileSize: '18.4 MB',
     tags: ['nextjs', 'saas', 'tailwind', 'landing'],
     sellerId: 'demo-seller-nordic',
-    rating: 4.9,
-    reviewCount: 2,
-    totalSales: 142,
   },
   {
     name: 'MonoStarter Free Portfolio Template',
@@ -118,9 +116,6 @@ const DEMO_PRODUCTS = [
     fileSize: '4.2 MB',
     tags: ['free', 'portfolio', 'template'],
     sellerId: 'demo-seller-nordic',
-    rating: 4.7,
-    reviewCount: 1,
-    totalSales: 310,
   },
 
   // 2. UI Kits (Paid + Free)
@@ -138,9 +133,6 @@ const DEMO_PRODUCTS = [
     fileSize: '42.0 MB',
     tags: ['figma', 'dashboard', 'ui-kit', 'analytics'],
     sellerId: 'demo-seller-nordic',
-    rating: 4.9,
-    reviewCount: 2,
-    totalSales: 198,
   },
   {
     name: 'BaseForm Free Wireframe UI Kit',
@@ -156,9 +148,6 @@ const DEMO_PRODUCTS = [
     fileSize: '9.5 MB',
     tags: ['free', 'wireframe', 'figma'],
     sellerId: 'demo-seller-nordic',
-    rating: 4.6,
-    reviewCount: 1,
-    totalSales: 420,
   },
 
   // 3. Source Code (Paid + Free)
@@ -176,9 +165,6 @@ const DEMO_PRODUCTS = [
     fileSize: '12.1 MB',
     tags: ['nodejs', 'express', 'mongodb', 'api'],
     sellerId: 'demo-seller-apex',
-    rating: 5.0,
-    reviewCount: 2,
-    totalSales: 164,
   },
   {
     name: 'ZodForm Free React Hook Form Starter',
@@ -194,9 +180,6 @@ const DEMO_PRODUCTS = [
     fileSize: '1.8 MB',
     tags: ['free', 'typescript', 'react', 'zod'],
     sellerId: 'demo-seller-apex',
-    rating: 4.8,
-    reviewCount: 1,
-    totalSales: 275,
   },
 
   // 4. Graphics & Illustrations (Paid + Free)
@@ -214,9 +197,6 @@ const DEMO_PRODUCTS = [
     fileSize: '86.0 MB',
     tags: ['illustrations', '3d', 'saas', 'vector'],
     sellerId: 'demo-seller-chroma',
-    rating: 4.8,
-    reviewCount: 1,
-    totalSales: 112,
   },
   {
     name: 'Abstract Grid Patterns Free Pack',
@@ -232,9 +212,6 @@ const DEMO_PRODUCTS = [
     fileSize: '14.0 MB',
     tags: ['free', 'textures', 'patterns'],
     sellerId: 'demo-seller-chroma',
-    rating: 4.5,
-    reviewCount: 0,
-    totalSales: 215,
   },
 
   // 5. E-books (Paid + Free)
@@ -252,9 +229,6 @@ const DEMO_PRODUCTS = [
     fileSize: '11.4 MB',
     tags: ['ebook', 'typescript', 'architecture'],
     sellerId: 'demo-seller-apex',
-    rating: 4.9,
-    reviewCount: 1,
-    totalSales: 189,
   },
   {
     name: 'SaaS Launch Checklist Free Field Guide',
@@ -270,9 +244,6 @@ const DEMO_PRODUCTS = [
     fileSize: '3.1 MB',
     tags: ['free', 'checklist', 'saas'],
     sellerId: 'demo-seller-apex',
-    rating: 4.7,
-    reviewCount: 1,
-    totalSales: 390,
   },
 
   // 6. Presentation Templates (Paid + Free)
@@ -290,9 +261,6 @@ const DEMO_PRODUCTS = [
     fileSize: '26.5 MB',
     tags: ['pitch-deck', 'slides', 'startup'],
     sellerId: 'demo-seller-chroma',
-    rating: 4.8,
-    reviewCount: 1,
-    totalSales: 130,
   },
   {
     name: 'Minimal Weekly Sprint Review Free Slides',
@@ -308,9 +276,6 @@ const DEMO_PRODUCTS = [
     fileSize: '6.8 MB',
     tags: ['free', 'slides', 'product'],
     sellerId: 'demo-seller-chroma',
-    rating: 4.6,
-    reviewCount: 0,
-    totalSales: 204,
   },
 
   // 7. Fonts (Paid + Free)
@@ -328,9 +293,6 @@ const DEMO_PRODUCTS = [
     fileSize: '7.4 MB',
     tags: ['font', 'typography', 'ui'],
     sellerId: 'demo-seller-chroma',
-    rating: 4.9,
-    reviewCount: 1,
-    totalSales: 96,
   },
   {
     name: 'JetMono Light Free Coding Font',
@@ -346,9 +308,6 @@ const DEMO_PRODUCTS = [
     fileSize: '2.1 MB',
     tags: ['free', 'monospace', 'font'],
     sellerId: 'demo-seller-chroma',
-    rating: 4.7,
-    reviewCount: 0,
-    totalSales: 260,
   },
 
   // 8. Icons (Paid + Free)
@@ -366,9 +325,6 @@ const DEMO_PRODUCTS = [
     fileSize: '15.2 MB',
     tags: ['icons', 'svg', 'figma'],
     sellerId: 'demo-seller-nordic',
-    rating: 4.8,
-    reviewCount: 1,
-    totalSales: 155,
   },
   {
     name: 'Essential Micro Icons Free Set',
@@ -384,9 +340,6 @@ const DEMO_PRODUCTS = [
     fileSize: '1.4 MB',
     tags: ['free', 'icons', 'svg'],
     sellerId: 'demo-seller-nordic',
-    rating: 4.6,
-    reviewCount: 0,
-    totalSales: 340,
   },
 
   // 9. Audio & Music (Paid + Free)
@@ -404,9 +357,6 @@ const DEMO_PRODUCTS = [
     fileSize: '94.0 MB',
     tags: ['audio', 'soundtrack', 'demo'],
     sellerId: 'demo-seller-pulse',
-    rating: 4.8,
-    reviewCount: 1,
-    totalSales: 88,
   },
   {
     name: 'Micro UI Sound Effects Free Kit',
@@ -422,9 +372,6 @@ const DEMO_PRODUCTS = [
     fileSize: '8.2 MB',
     tags: ['free', 'sfx', 'ui-audio'],
     sellerId: 'demo-seller-pulse',
-    rating: 4.7,
-    reviewCount: 0,
-    totalSales: 195,
   },
 
   // 10. Video Assets (Paid + Free)
@@ -442,9 +389,6 @@ const DEMO_PRODUCTS = [
     fileSize: '180 MB',
     tags: ['video', 'motion', 'launch'],
     sellerId: 'demo-seller-pulse',
-    rating: 4.9,
-    reviewCount: 1,
-    totalSales: 104,
   },
   {
     name: 'Minimal Screen Frame Overlay Free Clip',
@@ -460,9 +404,6 @@ const DEMO_PRODUCTS = [
     fileSize: '22.0 MB',
     tags: ['free', 'video', 'overlay'],
     sellerId: 'demo-seller-pulse',
-    rating: 4.5,
-    reviewCount: 0,
-    totalSales: 170,
   },
 
   // 11. Marketing Assets (Paid + Free)
@@ -480,9 +421,6 @@ const DEMO_PRODUCTS = [
     fileSize: '19.0 MB',
     tags: ['marketing', 'social', 'launch'],
     sellerId: 'demo-seller-chroma',
-    rating: 4.8,
-    reviewCount: 1,
-    totalSales: 121,
   },
   {
     name: 'Changelog Newsletter Free Layout Pack',
@@ -498,9 +436,6 @@ const DEMO_PRODUCTS = [
     fileSize: '3.6 MB',
     tags: ['free', 'newsletter', 'marketing'],
     sellerId: 'demo-seller-chroma',
-    rating: 4.6,
-    reviewCount: 0,
-    totalSales: 230,
   },
 
   // 12. Other (Paid + Free)
@@ -518,9 +453,6 @@ const DEMO_PRODUCTS = [
     fileSize: '1.9 MB',
     tags: ['finance', 'saas', 'spreadsheet'],
     sellerId: 'demo-seller-apex',
-    rating: 4.8,
-    reviewCount: 1,
-    totalSales: 147,
   },
   {
     name: 'Product PRD & Spec Free Notion/Docx Template',
@@ -536,9 +468,6 @@ const DEMO_PRODUCTS = [
     fileSize: '0.8 MB',
     tags: ['free', 'prd', 'template'],
     sellerId: 'demo-seller-apex',
-    rating: 4.7,
-    reviewCount: 0,
-    totalSales: 280,
   },
 ];
 
@@ -670,9 +599,9 @@ async function run() {
       sellerName: seller.name,
       sellerEmail: seller.email,
       sellerImage: seller.image,
-      rating: p.rating,
-      reviewCount: p.reviewCount,
-      totalSales: p.totalSales,
+      rating: 0,
+      reviewCount: 0,
+      totalSales: 0,
       status: PRODUCT_STATUS.APPROVED,
       rejectionReason: null,
       rejectedAt: null,
@@ -718,6 +647,10 @@ async function run() {
       { upsert: true },
     );
   }
+
+  // Never keep fabricated counters: derive ratings/review counts from seeded reviews
+  // and sales from genuinely paid orders.
+  await syncProductStats();
 
   console.log(
     `Seeded ${DEMO_SELLERS.length} sellers, ${DEMO_BUYERS.length} buyers, ${DEMO_PRODUCTS.length} free & paid products across 12 categories, and ${DEMO_REVIEWS.length} reviews in "${env.DB_NAME}".`,
