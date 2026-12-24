@@ -278,48 +278,43 @@ test('orders: multi-item reuse, partial-overlap conflicts and concurrent submiss
   assert.equal(sameMulti.body.data.reused, true);
   assert.equal(sameMulti.body.data.orderId, multiId);
 
-  // Single-product request reuses an existing unpaid order containing that product.
+  // Single-product request splits cleanly into its own payable order (superseding the old unpaid bundle).
   const singleFromMulti = await postOrder(app, buyer.cookie, { items: [{ productId: productA.id }] });
-  assert.equal(singleFromMulti.status, 200, JSON.stringify(singleFromMulti.body));
-  assert.equal(singleFromMulti.body.data.reused, true);
-  assert.equal(singleFromMulti.body.data.orderId, multiId);
-  assert.equal(singleFromMulti.body.data.totalAmount, 50);
+  assert.equal(singleFromMulti.status, 201, JSON.stringify(singleFromMulti.body));
+  assert.equal(singleFromMulti.body.data.consolidatedCount, 1);
+  assert.equal(singleFromMulti.body.data.totalAmount, 20);
+  const singleId = singleFromMulti.body.data.orderId;
 
-  // Overlapping but different product set cannot map to the existing order -> conflict, no new order.
+  // Overlapping multi-product selection consolidates the unpaid/cancelled orders into one combined order.
   const overlap = await postOrder(app, buyer.cookie, {
     items: [{ productId: productA.id }, { productId: productC.id }],
   });
-  assert.equal(overlap.status, 409, JSON.stringify(overlap.body));
-  assert.equal(overlap.body.code, 'ORDER_ALREADY_PENDING');
-  assert.match(overlap.body.message, new RegExp(multiId));
-  assert.equal(await db.collection('order').countDocuments({ buyerId: buyer.user.id }), 1);
+  assert.equal(overlap.status, 201, JSON.stringify(overlap.body));
+  assert.equal(overlap.body.data.consolidatedCount, 2);
+  assert.equal(overlap.body.data.totalAmount, 30);
+  const overlapId = overlap.body.data.orderId;
 
-  // Disjoint product selection creates a second order normally.
-  const disjoint = await postOrder(app, buyer.cookie, { items: [{ productId: productC.id }] });
-  assert.equal(disjoint.status, 201, JSON.stringify(disjoint.body));
-  assert.equal(disjoint.body.data.totalAmount, 10);
-  assert.notEqual(disjoint.body.data.orderId, multiId);
-  assert.equal(await db.collection('order').countDocuments({ buyerId: buyer.user.id }), 2);
-
-  // Once the multi-item order is paid, requesting one of its products returns that paid order.
-  await settleOrderAsPaid(multiId, {
+  // Settle the combined order as paid; requesting one of its products returns that paid order.
+  await settleOrderAsPaid(overlapId, {
     gateway: 'stripe',
     transactionId: 'pi_multi_paid_1',
-    amount: 50,
+    amount: 30,
   });
   const owned = await postOrder(app, buyer.cookie, { items: [{ productId: productA.id }] });
   assert.equal(owned.status, 200, JSON.stringify(owned.body));
-  assert.equal(owned.body.data.reused, true);
   assert.equal(owned.body.data.alreadyPaid, true);
-  assert.equal(owned.body.data.orderId, multiId);
-  assert.equal(owned.body.data.status, 'paid');
+  assert.equal(owned.body.data.orderId, overlapId);
 
-  // Selecting an already-paid product together with an unowned product is rejected.
-  const mixed = await postOrder(app, buyer.cookie, {
-    items: [{ productId: productA.id }, { productId: productC.id }],
+  // Requesting a paid product alongside an unpaid product skips the paid item and orders only the unpaid one.
+  const skipPaid = await postOrder(app, buyer.cookie, {
+    items: [{ productId: productA.id }, { productId: productB.id }],
   });
-  assert.equal(mixed.status, 409, JSON.stringify(mixed.body));
-  assert.equal(mixed.body.code, 'PRODUCT_ALREADY_OWNED');
+  assert.equal(skipPaid.status, 201, JSON.stringify(skipPaid.body));
+  assert.deepEqual(skipPaid.body.data.skippedOwnedIds, [productA.id]);
+  assert.equal(skipPaid.body.data.items.length, 1);
+  assert.equal(skipPaid.body.data.items[0].productId, productB.id);
+  assert.equal(skipPaid.body.data.totalAmount, 30);
+  void singleId;
 
   // Two simultaneous Order clicks for the same buyer/product converge on one order id.
   const [concurrent1, concurrent2] = await Promise.all([

@@ -13,10 +13,12 @@ import {
   listMyOrders,
   myDownloads,
   serveLocalDownload,
+  updateOrderCoupon,
 } from './orders.controller.js';
 import {
   adminOrdersQuerySchema,
   adminPaymentsQuerySchema,
+  applyOrderCouponSchema,
   createOrderSchema,
   downloadParamsSchema,
   myOrdersQuerySchema,
@@ -36,6 +38,13 @@ ordersRouter.post(
   verifyBuyer,
   validate({ params: orderIdParamsSchema }),
   cancelOrder,
+);
+ordersRouter.patch(
+  '/:orderId/coupon',
+  verifyToken,
+  verifyBuyer,
+  validate({ params: orderIdParamsSchema, body: applyOrderCouponSchema }),
+  updateOrderCoupon,
 );
 ordersRouter.post(
   '/:orderId/items/:productId/download',

@@ -33,6 +33,35 @@ export async function buildCart(userId) {
     : [];
   const verifiedSellerIds = new Set(sellers.filter((s) => s.sellerVerified === true).map((s) => s.id));
 
+  // Cross-check the buyer's existing orders so the cart UI can distinguish already-purchased
+  // items from unpaid/cancelled items ready to be bundled into one combined payment.
+  const cartOrders = ids.length
+    ? await col(COLLECTIONS.ORDER)
+        .find(
+          { buyerId: userId, 'items.productId': { $in: ids } },
+          { projection: { orderId: 1, status: 1, 'payment.status': 1, 'items.productId': 1, createdAt: 1 } },
+        )
+        .sort({ createdAt: -1 })
+        .toArray()
+    : [];
+  const ownedProductIds = new Set();
+  const unpaidOrderByProduct = new Map();
+  for (const order of cartOrders) {
+    const isPaid = order.status === 'paid' && order.payment?.status === 'paid';
+    const isUnpaid =
+      (order.status === 'pending' || order.status === 'failed' || order.status === 'cancelled') &&
+      order.payment?.status !== 'paid';
+    for (const orderItem of order.items || []) {
+      const pid = orderItem.productId;
+      if (!pid) continue;
+      if (isPaid) {
+        ownedProductIds.add(pid);
+      } else if (isUnpaid && !unpaidOrderByProduct.has(pid)) {
+        unpaidOrderByProduct.set(pid, { orderId: order.orderId, status: order.status });
+      }
+    }
+  }
+
   const items = [];
   const unavailable = [];
   for (const entry of cart) {
@@ -52,6 +81,8 @@ export async function buildCart(userId) {
     }
     const regularPrice = round2(product.regularPrice);
     const unitPrice = product.effectivePrice ?? effectivePrice(product);
+    const alreadyOwned = ownedProductIds.has(entry.productId);
+    const unpaidInfo = alreadyOwned ? null : unpaidOrderByProduct.get(entry.productId) || null;
     items.push({
       productId: entry.productId,
       name: product.name,
@@ -70,21 +101,30 @@ export async function buildCart(userId) {
       quantity: 1,
       lineTotal: unitPrice,
       addedAt: entry.addedAt || null,
+      alreadyOwned,
+      unpaidOrderId: unpaidInfo?.orderId || null,
+      unpaidOrderStatus: unpaidInfo?.status || null,
     });
   }
 
   const subtotal = round2(items.reduce((sum, item) => sum + item.regularPrice, 0));
   const discountTotal = round2(items.reduce((sum, item) => sum + item.discountAmount, 0));
   const total = round2(items.reduce((sum, item) => sum + item.lineTotal, 0));
+  const unpaidItems = items.filter((item) => !item.alreadyOwned);
+  const ownedCount = items.length - unpaidItems.length;
+  const unpaidTotal = round2(unpaidItems.reduce((sum, item) => sum + item.lineTotal, 0));
 
   return {
     items,
     unavailable,
     summary: {
       itemCount: items.length,
+      ownedCount,
+      unpaidItemCount: unpaidItems.length,
       subtotal,
       discountTotal,
       total,
+      unpaidTotal,
       currency: CURRENCY,
     },
   };

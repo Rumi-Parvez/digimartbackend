@@ -73,6 +73,54 @@ function normalizeSslCommerzError(err) {
 // Stripe Checkout: create session
 // ---------------------------------------------------------------------------
 
+/**
+ * Distribute an order's coupon discount (in integer cents) proportionally across paid items
+ * so that the sum of Stripe line-item `unit_amount` values equals `targetTotalCents` exactly.
+ * Never produces a negative line item and guarantees zero rounding drift.
+ */
+function allocateCouponAcrossItemsCents(paidItems, targetTotalCents) {
+  const baseCentsList = paidItems.map((item) => toCents(item.unitPrice));
+  const baseTotalCents = baseCentsList.reduce((sum, c) => sum + c, 0);
+  if (baseTotalCents === targetTotalCents) return baseCentsList;
+
+  const discountToAllocate = baseTotalCents - targetTotalCents;
+  if (discountToAllocate <= 0) {
+    return baseCentsList;
+  }
+
+  // Proportional floor allocation, then distribute leftover cents to the largest items.
+  const rawShares = baseCentsList.map((c) => (discountToAllocate * c) / baseTotalCents);
+  const floorShares = rawShares.map((s) => Math.floor(s));
+  let remainder = discountToAllocate - floorShares.reduce((sum, s) => sum + s, 0);
+
+  const indicesByFraction = rawShares
+    .map((s, idx) => ({ idx, frac: s - Math.floor(s), base: baseCentsList[idx] }))
+    .sort((a, b) => b.frac - a.frac || b.base - a.base);
+
+  for (const { idx } of indicesByFraction) {
+    if (remainder <= 0) break;
+    if (floorShares[idx] < baseCentsList[idx]) {
+      floorShares[idx] += 1;
+      remainder -= 1;
+    }
+  }
+
+  const adjusted = baseCentsList.map((base, idx) => Math.max(0, base - floorShares[idx]));
+  // Safety pass in case any item hit 0 and remainder is still left.
+  let diff = adjusted.reduce((sum, c) => sum + c, 0) - targetTotalCents;
+  for (let i = 0; i < adjusted.length && diff !== 0; i += 1) {
+    if (diff > 0 && adjusted[i] > 0) {
+      const take = Math.min(adjusted[i], diff);
+      adjusted[i] -= take;
+      diff -= take;
+    } else if (diff < 0) {
+      adjusted[i] += -diff;
+      diff = 0;
+    }
+  }
+  return adjusted;
+}
+
 export async function createCheckoutSession({ user, orderId, gateway = PAYMENT_GATEWAY.STRIPE }) {
   const orders = col(COLLECTIONS.ORDER);
   const order = await orders.findOne({ orderId, buyerId: user.id });
@@ -144,8 +192,13 @@ export async function createCheckoutSession({ user, orderId, gateway = PAYMENT_G
     throw ApiError.conflict('This order has no payable items.', 'NO_PAYABLE_ITEMS');
   }
   const lineTotalCents = paidItems.reduce((sum, item) => sum + toCents(item.unitPrice), 0);
-  if (lineTotalCents !== amountCents) {
-    logger.error({ orderId: order.orderId, lineTotalCents, amountCents }, 'Order totals could not be reconciled');
+  const couponDiscountCents = toCents(Math.max(0, round2(order.couponDiscount || 0)));
+  const expectedAfterCouponCents = Math.max(0, lineTotalCents - couponDiscountCents);
+  if (Math.abs(expectedAfterCouponCents - amountCents) > 1) {
+    logger.error(
+      { orderId: order.orderId, lineTotalCents, couponDiscountCents, expectedAfterCouponCents, amountCents },
+      'Order totals could not be reconciled',
+    );
     throw ApiError.conflict('Order totals could not be reconciled. Please create a new order.', 'ORDER_TOTAL_MISMATCH');
   }
 
@@ -168,39 +221,57 @@ export async function createCheckoutSession({ user, orderId, gateway = PAYMENT_G
   const successUrl = `${env.FRONTEND_URL}/payment?orderId=${encodeURIComponent(order.orderId)}&result=success&gateway=stripe&session_id={CHECKOUT_SESSION_ID}`;
   const cancelUrl = `${env.FRONTEND_URL}/payment?orderId=${encodeURIComponent(order.orderId)}&result=cancel&gateway=stripe&session_id={CHECKOUT_SESSION_ID}`;
 
-  const sessionParams = {
-    mode: 'payment',
-    // Digimart handles its own pricing/fulfilment; opt out of Stripe Managed Payments
-    // (which otherwise requires per-product tax codes before a session can be created).
-    managed_payments: { enabled: false },
-    line_items: paidItems.map((item) => {
+  const adjustedUnitCents = allocateCouponAcrossItemsCents(paidItems, amountCents);
+  const stripeLineItems = paidItems
+    .map((item, idx) => {
+      const unitAmount = adjustedUnitCents[idx];
+      if (unitAmount <= 0) return null;
       const descriptionParts = [];
       if (item.sellerName) descriptionParts.push(`by ${item.sellerName}`);
       if (item.fileType) descriptionParts.push(String(item.fileType).toUpperCase());
+      if (order.couponCode && unitAmount < toCents(item.unitPrice)) {
+        descriptionParts.push(`Coupon ${order.couponCode} applied`);
+      }
       descriptionParts.push('Digital download');
       return {
         quantity: 1,
         price_data: {
           currency: STRIPE_CURRENCY,
-          unit_amount: toCents(item.unitPrice),
+          unit_amount: unitAmount,
           product_data: {
             name: truncate(item.name || 'Digital product', 120),
             description: truncate(descriptionParts.join(' • '), 200),
           },
         },
       };
-    }),
+    })
+    .filter(Boolean);
+
+  if (stripeLineItems.length === 0) {
+    throw ApiError.conflict('This order has no payable items after coupon discount.', 'NO_PAYABLE_ITEMS');
+  }
+
+  const sessionParams = {
+    mode: 'payment',
+    // Digimart handles its own pricing/fulfilment; opt out of Stripe Managed Payments
+    // (which otherwise requires per-product tax codes before a session can be created).
+    managed_payments: { enabled: false },
+    line_items: stripeLineItems,
     customer_email: order.buyerEmail || undefined,
     client_reference_id: order.orderId,
     metadata: {
       orderId: order.orderId,
       buyerId: order.buyerId,
+      ...(order.couponCode ? { couponCode: order.couponCode, couponDiscount: String(round2(order.couponDiscount || 0)) } : {}),
     },
     payment_intent_data: {
-      description: `Digimart order ${order.orderId}`,
+      description: order.couponCode
+        ? `Digimart order ${order.orderId} (coupon ${order.couponCode})`
+        : `Digimart order ${order.orderId}`,
       metadata: {
         orderId: order.orderId,
         buyerId: order.buyerId,
+        ...(order.couponCode ? { couponCode: order.couponCode } : {}),
       },
     },
     success_url: successUrl,

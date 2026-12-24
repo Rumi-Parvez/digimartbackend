@@ -14,6 +14,7 @@ import { createSignedDownloadUrl, getLocalFilePath, verifyLocalDownloadToken } f
 import { paging, searchRegex } from '../../utils/validators.js';
 import {
   adminOrderView,
+  applyCouponToUnpaidOrder,
   buyerOrderView,
   createPendingOrder,
   dedupeBuyerOrders,
@@ -27,7 +28,7 @@ import { releaseCouponUsage } from '../coupons/coupons.service.js';
 
 export const createOrder = asyncHandler(async (req, res) => {
   const { items, fromCart, couponCode } = req.valid.body;
-  const { order, reused, alreadyPaid } = await createPendingOrder({
+  const { order, reused, alreadyPaid, skippedOwnedIds = [], consolidatedCount = 0 } = await createPendingOrder({
     user: req.userDoc,
     auth: req.auth,
     items,
@@ -38,11 +39,39 @@ export const createOrder = asyncHandler(async (req, res) => {
     ? `Order ${order.orderId} is already paid. Your downloads are ready.`
     : reused
       ? `Existing order ${order.orderId} found. Continue payment on the same order.`
-      : 'Order created. Complete payment to unlock your downloads.';
+      : skippedOwnedIds.length > 0
+        ? `Order created for your unpaid items (${skippedOwnedIds.length} already purchased item(s) skipped).`
+        : 'Order created. Complete payment to unlock your downloads.';
   return ok(
     res,
-    { ...buyerOrderView(order), reused: Boolean(reused), alreadyPaid: Boolean(alreadyPaid) },
+    {
+      ...buyerOrderView(order),
+      reused: Boolean(reused),
+      alreadyPaid: Boolean(alreadyPaid),
+      skippedOwnedIds,
+      consolidatedCount,
+    },
     { status: reused ? 200 : 201, message },
+  );
+});
+
+export const updateOrderCoupon = asyncHandler(async (req, res) => {
+  const { orderId } = req.valid.params;
+  const { couponCode } = req.valid.body;
+  const { order, settledFree } = await applyCouponToUnpaidOrder({
+    orderId,
+    userId: req.auth.userId,
+    couponCode,
+  });
+  const message = settledFree
+    ? `Coupon ${order.couponCode} applied — your order is now free and unlocked!`
+    : order.couponCode
+      ? `Coupon ${order.couponCode} applied. Saved $${Number(order.couponDiscount || 0).toFixed(2)}.`
+      : 'Coupon removed from order.';
+  return ok(
+    res,
+    { ...buyerOrderView(order), settledFree: Boolean(settledFree) },
+    { message },
   );
 });
 

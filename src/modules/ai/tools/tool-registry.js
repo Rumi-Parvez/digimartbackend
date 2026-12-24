@@ -229,9 +229,14 @@ async function handleMyOrders(ctx, args) {
       projection: {
         orderId: 1,
         status: 1,
+        subtotal: 1,
+        discountTotal: 1,
+        couponCode: 1,
+        couponDiscount: 1,
         totalAmount: 1,
         currency: 1,
         'payment.status': 1,
+        'payment.gateway': 1,
         'payment.paidAt': 1,
         items: 1,
         createdAt: 1,
@@ -246,6 +251,11 @@ async function handleMyOrders(ctx, args) {
       orderId: o.orderId,
       status: o.status,
       paymentStatus: o.payment?.status || PAYMENT_STATUS.UNPAID,
+      gateway: o.payment?.gateway || null,
+      subtotal: round2(o.subtotal || o.totalAmount || 0),
+      discountTotal: round2(o.discountTotal || 0),
+      couponCode: o.couponCode || null,
+      couponDiscount: round2(o.couponDiscount || 0),
       totalAmount: round2(o.totalAmount || 0),
       currency: o.currency || 'USD',
       paidAt: iso(o.payment?.paidAt),
@@ -354,18 +364,25 @@ async function handleMyWishlist(ctx, args) {
 
 async function handleMyCart(ctx) {
   const cart = await buildCart(ctx.userId);
+  const summary = cart.summary || {};
   return {
     count: (cart.items || []).length,
+    unpaidItemCount: summary.unpaidItemCount ?? (cart.items || []).filter((i) => !i.alreadyOwned).length,
+    ownedCount: summary.ownedCount ?? 0,
     items: (cart.items || []).slice(0, MAX_LIST).map((i) => ({
       productId: i.productId,
       name: i.name,
       unitPrice: i.unitPrice,
       quantity: i.quantity,
+      alreadyOwned: Boolean(i.alreadyOwned),
+      unpaidOrderId: i.unpaidOrderId || null,
+      unpaidOrderStatus: i.unpaidOrderStatus || null,
     })),
-    subtotal: cart.subtotal,
-    discountTotal: cart.discountTotal,
-    total: cart.total,
-    currency: cart.currency || 'USD',
+    subtotal: summary.subtotal ?? 0,
+    discountTotal: summary.discountTotal ?? 0,
+    total: summary.total ?? 0,
+    unpaidTotal: summary.unpaidTotal ?? summary.total ?? 0,
+    currency: summary.currency || 'USD',
     unavailable: (cart.unavailable || []).slice(0, 5).map((u) => ({ productId: u.productId, reason: u.reason })),
   };
 }
@@ -919,7 +936,7 @@ export function routeIntent(rawMessage, role) {
   const wantsMy = /\b(my|mine|i have|i've|i bought|i purchased|i ordered|i downloaded|i saved|i added)\b/i.test(message);
 
   if (role === 'buyer') {
-    if (/\b(orders?|order status|track)\b/.test(message) && wantsMy) {
+    if (/\b(orders?|order status|track|unpaid|pending payment|cancelled order)\b/.test(message) && (wantsMy || /\b(unpaid|pending|cancelled)\b/.test(message))) {
       add('getMyOrders', {});
     } else if (/\b(purchases?|bought|purchased|owned products?|library)\b/.test(message) && wantsMy) {
       add('getMyPurchases', {});
@@ -928,8 +945,11 @@ export function routeIntent(rawMessage, role) {
       add('getMyDownloads', {});
     } else if (/\bwishlist|saved products?|favorites?\b/.test(message)) {
       add('getMyWishlist', {});
-    } else if (/\b(cart|basket)\b/.test(message)) {
+    } else if (/\b(cart|basket|checkout|pay together|bundle)\b/.test(message)) {
       add('getMyCart', {});
+      if (/\b(coupon|promo|discount|pay together|bundle|cancel|unpaid)\b/.test(message)) {
+        add('getMyOrders', {});
+      }
     }
   }
 

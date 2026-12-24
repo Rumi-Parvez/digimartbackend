@@ -12,7 +12,10 @@ export const createOrderSchema = z
       .max(50)
       .optional(),
     fromCart: z.boolean().optional(),
-    couponCode: z.string().trim().min(2).max(32).optional(),
+    couponCode: z.preprocess(
+      (v) => (v === '' || v === null || v === undefined ? undefined : v),
+      z.string().trim().min(2).max(32).optional(),
+    ),
   })
   .strict()
   .superRefine((val, ctx) => {
@@ -24,6 +27,15 @@ export const createOrderSchema = z
       });
     }
   });
+
+export const applyOrderCouponSchema = z
+  .object({
+    couponCode: z.preprocess(
+      (v) => (v === '' || v === undefined ? null : v),
+      z.union([z.null(), z.string().trim().min(2, 'Enter a valid coupon code.').max(32)]),
+    ),
+  })
+  .strict();
 
 export const orderIdParamsSchema = z.object({
   orderId: z.string().trim().min(3).max(60),

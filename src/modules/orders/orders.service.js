@@ -293,6 +293,141 @@ async function generateUniqueOrderId() {
 }
 
 /**
+ * Apply or remove a coupon code on an existing unpaid order (pending/failed/cancelled).
+ * Recomputes all money server-side, reserves/releases coupon redemptions atomically,
+ * invalidates any stale hosted-checkout session id so the gateway charges the new total,
+ * and settles immediately as a free order when the discounted total reaches $0.00.
+ */
+export async function applyCouponToUnpaidOrder({ orderId, userId, couponCode }) {
+  const orders = col(COLLECTIONS.ORDER);
+  const order = await orders.findOne({ orderId, buyerId: userId });
+  if (!order) throw ApiError.notFound('Order not found.', 'ORDER_NOT_FOUND');
+  if (isPaidOrder(order)) {
+    throw ApiError.conflict('Cannot modify a coupon on an already paid order.', 'ORDER_ALREADY_PAID');
+  }
+  if (!isReusableUnpaidOrder(order)) {
+    throw ApiError.conflict('Coupons can only be updated on unpaid orders.', 'ORDER_NOT_EDITABLE');
+  }
+
+  const orderItems = Array.isArray(order.items) ? order.items : [];
+  const productDiscountTotal = round2(
+    orderItems.reduce((sum, i) => sum + ((Number(i.regularPrice) || 0) - (Number(i.unitPrice) || 0)), 0),
+  );
+  const payableBeforeCoupon = round2(
+    orderItems.reduce((sum, i) => sum + (Number(i.lineTotal ?? i.unitPrice) || 0), 0),
+  );
+
+  const existingCode = normalizeCouponCode(order.couponCode || '');
+  const nextCode = couponCode === null || couponCode === undefined ? '' : normalizeCouponCode(couponCode);
+
+  // No-op when the exact same coupon is already applied.
+  if (nextCode === existingCode) {
+    return { order, settledFree: false };
+  }
+
+  let newCouponDoc = null;
+  let newCouponDiscount = 0;
+  if (nextCode) {
+    const applied = await validateCouponForSubtotal({
+      code: nextCode,
+      userId,
+      subtotal: payableBeforeCoupon,
+    });
+    newCouponDoc = applied.coupon;
+    newCouponDiscount = applied.discount;
+    // Reserve the new coupon first so we never drop the buyer's existing coupon on failure.
+    await reserveCouponUsage({ couponDoc: newCouponDoc, userId });
+  }
+
+  const discountTotal = round2(productDiscountTotal + newCouponDiscount);
+  const totalAmount = round2(Math.max(0, payableBeforeCoupon - newCouponDiscount));
+  const now = new Date();
+
+  const updated = await orders.findOneAndUpdate(
+    { _id: order._id, 'payment.status': { $ne: PAYMENT_STATUS.PAID } },
+    {
+      $set: {
+        status: ORDER_STATUS.PENDING,
+        couponCode: nextCode || null,
+        couponDiscount: newCouponDiscount,
+        discountTotal,
+        totalAmount,
+        'payment.status': PAYMENT_STATUS.UNPAID,
+        'payment.amount': totalAmount,
+        'payment.checkoutSessionId': null,
+        'payment.failureReason': null,
+        'payment.cancelReason': null,
+        'payment.cancelledAt': null,
+        updatedAt: now,
+      },
+    },
+    { returnDocument: 'after' },
+  );
+
+  if (!updated) {
+    // Lost race against a concurrent payment confirmation — release the newly reserved coupon.
+    if (newCouponDoc) await releaseCouponUsage({ code: nextCode, userId });
+    throw ApiError.conflict('This order was just paid and can no longer be updated.', 'ORDER_ALREADY_PAID');
+  }
+
+  // Release the previous coupon reservation only after the order update succeeded.
+  if (existingCode) {
+    await releaseCouponUsage({ code: existingCode, userId });
+  }
+
+  if (totalAmount <= 0) {
+    const settled = await settleOrderAsPaid(updated.orderId, {
+      gateway: PAYMENT_GATEWAY.FREE,
+      transactionId: `FREE-${updated.orderId}`,
+      amount: 0,
+      paidAt: now,
+      gatewayMeta: { type: 'free_claim', verifiedBy: 'coupon', couponCode: nextCode || null },
+    });
+    return { order: settled.order, settledFree: true };
+  }
+
+  return { order: updated, settledFree: false };
+}
+
+/**
+ * Supersede overlapping unpaid orders (pending/failed/cancelled) when a buyer bundles
+ * multiple unpaid products together from the cart into a single combined order.
+ * Only orders that are still unpaid are touched; any reserved coupon on them is released.
+ */
+async function supersedeUnpaidOrders({ ordersToSupersede, userId, reason }) {
+  const orders = col(COLLECTIONS.ORDER);
+  const now = new Date();
+  let count = 0;
+  for (const old of ordersToSupersede) {
+    const cancelled = await orders.findOneAndUpdate(
+      {
+        _id: old._id,
+        buyerId: userId,
+        status: { $in: [ORDER_STATUS.PENDING, ORDER_STATUS.FAILED, ORDER_STATUS.CANCELLED] },
+        'payment.status': { $ne: PAYMENT_STATUS.PAID },
+      },
+      {
+        $set: {
+          status: ORDER_STATUS.CANCELLED,
+          'payment.status': PAYMENT_STATUS.CANCELLED,
+          'payment.cancelReason': reason,
+          'payment.cancelledAt': now,
+          'payment.checkoutSessionId': null,
+          updatedAt: now,
+        },
+      },
+      { returnDocument: 'before' },
+    );
+    if (!cancelled) continue;
+    count += 1;
+    if (cancelled.couponCode) {
+      await releaseCouponUsage({ code: cancelled.couponCode, userId });
+    }
+  }
+  return count;
+}
+
+/**
  * Create a pending (unpaid) order. All prices are recomputed from the database —
  * client-provided prices are never accepted.
  */
@@ -309,16 +444,81 @@ export async function createPendingOrder({ user, auth, items, fromCart, couponCo
     throw ApiError.badRequest('Your cart is empty. Add a product before checking out.', 'CART_EMPTY');
   }
 
-  // Idempotent order creation: repeated Order clicks for the same buyer/product must reuse
-  // the existing order (unpaid -> resume payment on the same PM-* id; paid -> return receipt)
-  // instead of creating a second order and payment id. Runs before pricing/coupon logic.
-  const existing = await findReusableOrder({ buyerId: user.id, productIds });
-  if (existing) {
+  // Filter out products the buyer already owns in a paid order so all remaining unpaid
+  // selected products can go to the payment page together seamlessly.
+  const paidOverlaps = await col(COLLECTIONS.ORDER)
+    .find({
+      buyerId: user.id,
+      status: ORDER_STATUS.PAID,
+      'payment.status': PAYMENT_STATUS.PAID,
+      'items.productId': { $in: productIds },
+    })
+    .sort({ createdAt: 1, _id: 1 })
+    .toArray();
+
+  const ownedIdSet = new Set();
+  for (const paidOrder of paidOverlaps) {
+    for (const id of orderProductIds(paidOrder)) {
+      if (productIds.includes(id)) ownedIdSet.add(id);
+    }
+  }
+
+  const skippedOwnedIds = [...ownedIdSet];
+  if (skippedOwnedIds.length > 0) {
+    await clearCartProducts(user.id, skippedOwnedIds);
+    productIds = productIds.filter((id) => !ownedIdSet.has(id));
+    // If every selected item is already paid, return the covering paid order as a receipt.
+    if (productIds.length === 0) {
+      const coveringPaid = paidOverlaps.find((order) =>
+        skippedOwnedIds.every((id) => orderProductIds(order).includes(id)),
+      );
+      if (coveringPaid) {
+        return { order: coveringPaid, reused: true, alreadyPaid: true, skippedOwnedIds };
+      }
+      throw ApiError.conflict(
+        'All selected products are already purchased in your existing orders.',
+        'PRODUCT_ALREADY_OWNED',
+      );
+    }
+  }
+
+  // Idempotent reuse / consolidation for unpaid orders overlapping the selected products:
+  // - Single-product request reuses an unpaid order containing that product (updating coupon if supplied).
+  // - Multi-product request reuses an exact-set unpaid order (updating coupon if supplied),
+  //   OR cancels/supersedes overlapping unpaid orders so all selected unpaid products can be
+  //   paid together in ONE combined order with the coupon applied.
+  const overlappingUnpaid = await col(COLLECTIONS.ORDER)
+    .find({
+      buyerId: user.id,
+      status: { $in: [ORDER_STATUS.PENDING, ORDER_STATUS.FAILED, ORDER_STATUS.CANCELLED] },
+      'payment.status': { $ne: PAYMENT_STATUS.PAID },
+      'items.productId': { $in: productIds },
+    })
+    .sort({ createdAt: 1, _id: 1 })
+    .toArray();
+
+  const exactUnpaidMatch =
+    productIds.length === 1
+      ? overlappingUnpaid.find(
+          (order) =>
+            orderProductIds(order).length === 1 && orderProductIds(order)[0] === productIds[0],
+        )
+      : overlappingUnpaid.find((order) => sameProductSet(orderProductIds(order), productIds));
+
+  if (exactUnpaidMatch) {
     await clearCartProducts(user.id, productIds);
-    let reusedOrder = existing.order;
-    let reusedPaid = existing.alreadyPaid;
-    if (
-      !reusedPaid &&
+    let reusedOrder = exactUnpaidMatch;
+    let reusedPaid = false;
+
+    if (couponCode) {
+      const couponApplied = await applyCouponToUnpaidOrder({
+        orderId: reusedOrder.orderId,
+        userId: user.id,
+        couponCode,
+      });
+      reusedOrder = couponApplied.order;
+      reusedPaid = Boolean(couponApplied.settledFree);
+    } else if (
       reusedOrder.status === ORDER_STATUS.PENDING &&
       round2(reusedOrder.totalAmount) <= 0
     ) {
@@ -331,7 +531,25 @@ export async function createPendingOrder({ user, auth, items, fromCart, couponCo
       reusedOrder = settled.order;
       reusedPaid = true;
     }
-    return { order: reusedOrder, reused: true, alreadyPaid: reusedPaid };
+
+    return {
+      order: reusedOrder,
+      reused: true,
+      alreadyPaid: reusedPaid,
+      skippedOwnedIds,
+      consolidatedCount: 0,
+    };
+  }
+
+  let consolidatedCount = 0;
+  if (overlappingUnpaid.length > 0) {
+    // Supersede old unpaid partial/separate orders so the buyer can pay all selected unpaid
+    // products together in one clean order without hitting ORDER_ALREADY_PENDING.
+    consolidatedCount = await supersedeUnpaidOrders({
+      ordersToSupersede: overlappingUnpaid,
+      userId: user.id,
+      reason: 'Superseded by a new combined checkout order.',
+    });
   }
 
   const productCol = col(COLLECTIONS.PRODUCT);
@@ -463,17 +681,37 @@ export async function createPendingOrder({ user, auth, items, fromCart, couponCo
   }
   const order = { ...doc, _id: insertedId };
 
-  // Reconcile simultaneous inserts for the same buyer/product selection: a paid order always
-  // wins, otherwise the earliest unpaid order does. Remove this freshly-inserted order (and
-  // release its coupon reservation) before emitting any notifications or side effects.
+  // Reconcile simultaneous inserts for the exact same buyer/product selection: a paid order always
+  // wins, otherwise the earliest active pending order does. Remove this freshly-inserted order
+  // (and release its coupon reservation) before emitting any notifications or side effects.
+  const racePaid = await col(COLLECTIONS.ORDER).findOne({
+    _id: { $ne: order._id },
+    buyerId: user.id,
+    status: ORDER_STATUS.PAID,
+    'payment.status': PAYMENT_STATUS.PAID,
+    'items.productId': { $in: productIds },
+  });
   let winner = null;
-  try {
-    winner = await findReusableOrder({ buyerId: user.id, productIds, afterOrder: order });
-  } catch (err) {
-    if (isReuseConflict(err)) {
-      await discardPendingOrder({ order, couponCode: normalizedCoupon, userId: user.id });
+  if (racePaid) {
+    winner = { order: racePaid, reused: true, alreadyPaid: true };
+  } else {
+    const earlierPending = await col(COLLECTIONS.ORDER)
+      .find({
+        _id: { $ne: order._id },
+        buyerId: user.id,
+        status: ORDER_STATUS.PENDING,
+        'payment.status': { $ne: PAYMENT_STATUS.PAID },
+        'items.productId': { $in: productIds },
+      })
+      .sort({ createdAt: 1, _id: 1 })
+      .toArray();
+    const sameSetEarlier = earlierPending.find(
+      (candidate) =>
+        isEarlierOrder(candidate, order) && sameProductSet(orderProductIds(candidate), productIds),
+    );
+    if (sameSetEarlier) {
+      winner = { order: sameSetEarlier, reused: true, alreadyPaid: false };
     }
-    throw err;
   }
   if (winner) {
     await discardPendingOrder({ order, couponCode: normalizedCoupon, userId: user.id });
@@ -494,7 +732,7 @@ export async function createPendingOrder({ user, auth, items, fromCart, couponCo
       reusedOrder = settled.order;
       reusedPaid = true;
     }
-    return { order: reusedOrder, reused: true, alreadyPaid: reusedPaid };
+    return { order: reusedOrder, reused: true, alreadyPaid: reusedPaid, skippedOwnedIds, consolidatedCount };
   }
 
   // Purchased/ordered products leave the cart.
@@ -509,7 +747,7 @@ export async function createPendingOrder({ user, auth, items, fromCart, couponCo
       paidAt: now,
       gatewayMeta: { type: 'free_claim', verifiedBy: 'system' },
     });
-    return { order: settled.order, reused: false, alreadyPaid: false };
+    return { order: settled.order, reused: false, alreadyPaid: false, skippedOwnedIds, consolidatedCount };
   }
 
   await notifyUserById(user.id, {
@@ -542,7 +780,7 @@ export async function createPendingOrder({ user, auth, items, fromCart, couponCo
     meta: { orderId, totalAmount, itemCount: orderItems.length, couponCode: normalizedCoupon, couponDiscount },
   });
 
-  return { order, reused: false, alreadyPaid: false };
+  return { order, reused: false, alreadyPaid: false, skippedOwnedIds, consolidatedCount };
 }
 
 /**

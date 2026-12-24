@@ -56,7 +56,16 @@ test('cart: embedded cart with live price recomputation and buyer-only access', 
 
   const empty = await request(app).get('/api/v1/cart').set('Cookie', buyer.cookie);
   assert.equal(empty.status, 200);
-  assert.deepEqual(empty.body.data.summary, { itemCount: 0, subtotal: 0, discountTotal: 0, total: 0, currency: 'USD' });
+  assert.deepEqual(empty.body.data.summary, {
+    itemCount: 0,
+    ownedCount: 0,
+    unpaidItemCount: 0,
+    subtotal: 0,
+    discountTotal: 0,
+    total: 0,
+    unpaidTotal: 0,
+    currency: 'USD',
+  });
 
   const addA = await request(app).post('/api/v1/cart/items').set('Cookie', buyer.cookie).send({ productId: productA.id });
   assert.equal(addA.status, 201, JSON.stringify(addA.body));
@@ -64,7 +73,16 @@ test('cart: embedded cart with live price recomputation and buyer-only access', 
   assert.equal(addA.body.data.items[0].unitPrice, 20);
   assert.equal(addA.body.data.items[0].regularPrice, 25);
   assert.equal(addA.body.data.items[0].discountAmount, 5);
-  assert.deepEqual(addA.body.data.summary, { itemCount: 1, subtotal: 25, discountTotal: 5, total: 20, currency: 'USD' });
+  assert.deepEqual(addA.body.data.summary, {
+    itemCount: 1,
+    ownedCount: 0,
+    unpaidItemCount: 1,
+    subtotal: 25,
+    discountTotal: 5,
+    total: 20,
+    unpaidTotal: 20,
+    currency: 'USD',
+  });
 
   // Duplicate add is idempotent
   const addAAgain = await request(app).post('/api/v1/cart/items').set('Cookie', buyer.cookie).send({ productId: productA.id });
@@ -83,7 +101,16 @@ test('cart: embedded cart with live price recomputation and buyer-only access', 
   await request(app).post('/api/v1/cart/items').set('Cookie', buyer.cookie).send({ productId: productB.id });
   const twoItems = await request(app).get('/api/v1/cart').set('Cookie', buyer.cookie);
   assert.equal(twoItems.body.data.items.length, 2);
-  assert.deepEqual(twoItems.body.data.summary, { itemCount: 2, subtotal: 35, discountTotal: 5, total: 30, currency: 'USD' });
+  assert.deepEqual(twoItems.body.data.summary, {
+    itemCount: 2,
+    ownedCount: 0,
+    unpaidItemCount: 2,
+    subtotal: 35,
+    discountTotal: 5,
+    total: 30,
+    unpaidTotal: 30,
+    currency: 'USD',
+  });
 
   // Admin archives productB -> cart reflects current availability without hardcoded prices
   await request(app).patch(`/api/v1/admin/products/${productB.id}/archive`).set('Cookie', admin.cookie);
@@ -92,7 +119,16 @@ test('cart: embedded cart with live price recomputation and buyer-only access', 
   assert.equal(afterArchive.body.data.items.length, 1);
   assert.equal(afterArchive.body.data.unavailable.length, 1);
   assert.equal(afterArchive.body.data.unavailable[0].productId, productB.id);
-  assert.deepEqual(afterArchive.body.data.summary, { itemCount: 1, subtotal: 25, discountTotal: 5, total: 20, currency: 'USD' });
+  assert.deepEqual(afterArchive.body.data.summary, {
+    itemCount: 1,
+    ownedCount: 0,
+    unpaidItemCount: 1,
+    subtotal: 25,
+    discountTotal: 5,
+    total: 20,
+    unpaidTotal: 20,
+    currency: 'USD',
+  });
 
   // Price changes in DB are reflected on the next cart fetch (never cached prices)
   await request(app).patch(`/api/v1/admin/products/${productA.id}/archive`).set('Cookie', admin.cookie);
